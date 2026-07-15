@@ -16,6 +16,11 @@ import {
   Trash2,
   Clock,
   Stethoscope,
+  Calendar,
+  Users,
+  Activity,
+  Repeat,
+  CalendarDays,
 } from 'lucide-react';
 import { supabase } from '../../services/supabase';
 import Card from '../../components/Card';
@@ -35,12 +40,12 @@ import type { Appointment, Patient, Doctor, AppointmentStatus, AppointmentType }
 import { getErrorMessage } from '../../utils';
 
 const STATUS_COLORS: Record<AppointmentStatus, string> = {
-  scheduled: 'bg-blue-100 text-blue-700',
-  confirmed: 'bg-green-100 text-green-700',
-  in_progress: 'bg-amber-100 text-amber-700',
-  completed: 'bg-slate-100 text-slate-700',
-  cancelled: 'bg-red-100 text-red-700',
-  no_show: 'bg-slate-200 text-slate-500',
+  scheduled: 'bg-blue-100 text-blue-700 border-blue-200',
+  confirmed: 'bg-green-100 text-green-700 border-green-200',
+  in_progress: 'bg-amber-100 text-amber-700 border-amber-200',
+  completed: 'bg-slate-100 text-slate-700 border-slate-200',
+  cancelled: 'bg-red-100 text-red-700 border-red-200',
+  no_show: 'bg-slate-200 text-slate-500 border-slate-300',
 };
 
 const STATUS_LABELS: Record<AppointmentStatus, string> = {
@@ -77,12 +82,20 @@ export default function AppointmentsPage() {
 
   // Modal states
   const [showModal, setShowModal] = useState(false);
-  const [modalMode, setModalMode] = useState<'create' | 'edit' | 'view'>('create');
+  const [modalMode, setModalMode] = useState<'create' | 'edit' | 'view' | 'reschedule'>('create');
   const [selectedAppointment, setSelectedAppointment] = useState<Appointment | null>(null);
   const [formLoading, setFormLoading] = useState(false);
 
-  // Delete confirmation state (for list view delete)
+  // Delete confirmation state
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
+
+  // Reschedule state
+  const [rescheduleData, setRescheduleData] = useState({
+    appointment_date: '',
+    start_time: '',
+    end_time: '',
+  });
+  const [rescheduleErrors, setRescheduleErrors] = useState<Record<string, string>>({});
 
   // Form state
   const [formData, setFormData] = useState({
@@ -95,6 +108,12 @@ export default function AppointmentsPage() {
     notes: '',
   });
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+
+  // Statistics
+  const totalAppointments = appointments.length;
+  const todayAppointments = appointments.filter(a => a.appointment_date === new Date().toISOString().split('T')[0]).length;
+  const confirmedAppointments = appointments.filter(a => a.status === 'confirmed').length;
+  const pendingAppointments = appointments.filter(a => a.status === 'scheduled' || a.status === 'in_progress').length;
 
   // Fetch data
   const fetchData = async () => {
@@ -200,6 +219,12 @@ export default function AppointmentsPage() {
       notes: '',
     });
     setFormErrors({});
+    setRescheduleData({
+      appointment_date: '',
+      start_time: '',
+      end_time: '',
+    });
+    setRescheduleErrors({});
   };
 
   const handleOpenCreate = (date?: string, time?: string) => {
@@ -240,6 +265,79 @@ export default function AppointmentsPage() {
     setShowModal(true);
   };
 
+  // ========== RESCHEDULE HANDLER ==========
+  const handleOpenReschedule = (appointment: Appointment) => {
+    setSelectedAppointment(appointment);
+    setRescheduleData({
+      appointment_date: appointment.appointment_date,
+      start_time: appointment.start_time?.slice(0, 5) || '',
+      end_time: appointment.end_time?.slice(0, 5) || '',
+    });
+    setRescheduleErrors({});
+    setModalMode('reschedule');
+    setShowModal(true);
+  };
+
+  const handleRescheduleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    const errors: Record<string, string> = {};
+    if (!rescheduleData.appointment_date) {
+      errors.appointment_date = 'Please select a date';
+    }
+    if (!rescheduleData.start_time) {
+      errors.start_time = 'Please select a start time';
+    }
+    if (!rescheduleData.end_time) {
+      errors.end_time = 'Please select an end time';
+    }
+
+    setRescheduleErrors(errors);
+    if (Object.keys(errors).length > 0) return;
+
+    if (!selectedAppointment) return;
+
+    try {
+      setFormLoading(true);
+
+      // Check availability
+      const isAvailable = await checkTimeSlotAvailability(
+        selectedAppointment.doctor_id,
+        rescheduleData.appointment_date,
+        rescheduleData.start_time,
+        rescheduleData.end_time,
+        selectedAppointment.id
+      );
+
+      if (!isAvailable) {
+        addToast('error', 'This time slot is already booked. Please choose another time.');
+        setFormLoading(false);
+        return;
+      }
+
+      // Update appointment
+      const { error } = await supabase
+        .from('appointments')
+        .update({
+          appointment_date: rescheduleData.appointment_date,
+          start_time: rescheduleData.start_time,
+          end_time: rescheduleData.end_time,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', selectedAppointment.id);
+
+      if (error) throw error;
+
+      addToast('success', 'Appointment rescheduled successfully!');
+      handleCloseModal();
+      fetchData();
+    } catch (err) {
+      addToast('error', getErrorMessage(err, 'Failed to reschedule appointment'));
+    } finally {
+      setFormLoading(false);
+    }
+  };
+
   const handleCloseModal = () => {
     setShowModal(false);
     setSelectedAppointment(null);
@@ -256,7 +354,7 @@ export default function AppointmentsPage() {
     return `${String(endHours).padStart(2, '0')}:${String(endMins).padStart(2, '0')}`;
   }
 
-  // ---- Delete Appointment Handler (for list view) -------------------------
+  // ---- Delete Appointment Handler -------------------------
   const handleDeleteAppointment = async (appointmentId: string) => {
     try {
       setFormLoading(true);
@@ -278,7 +376,7 @@ export default function AppointmentsPage() {
     }
   };
 
-  // ---- Toggle Status Handler (Confirmed <-> Cancelled) --------------------
+  // ---- Toggle Status Handler --------------------
   const handleToggleStatus = async (appointment: Appointment) => {
     try {
       const newStatus = appointment.status === 'cancelled' ? 'confirmed' : 'cancelled';
@@ -286,7 +384,6 @@ export default function AppointmentsPage() {
       addToast('success', `Appointment ${STATUS_LABELS[newStatus].toLowerCase()}`);
       fetchData();
       if (modalMode === 'view') {
-        // Update the selected appointment data
         setSelectedAppointment(prev => prev ? { ...prev, status: newStatus } : null);
       }
     } catch (err) {
@@ -446,6 +543,61 @@ export default function AppointmentsPage() {
         </Button>
       </div>
 
+      {/* Statistics Cards - All Different Colors */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* Total Appointments - Indigo/Purple */}
+        <Card className="bg-gradient-to-br from-indigo-50 to-indigo-100 border-indigo-200 hover:shadow-lg transition-shadow">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-xl bg-indigo-500/20 flex items-center justify-center">
+              <CalendarDays size={24} className="text-indigo-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold text-slate-800">{totalAppointments}</p>
+              <p className="text-xs text-slate-500 uppercase tracking-wider">Total Appointments</p>
+            </div>
+          </div>
+        </Card>
+
+        {/* Today's Appointments - Blue */}
+        <Card className="bg-gradient-to-br from-blue-50 to-blue-100 border-blue-200 hover:shadow-lg transition-shadow">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-xl bg-blue-500/20 flex items-center justify-center">
+              <Calendar size={24} className="text-blue-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold text-slate-800">{todayAppointments}</p>
+              <p className="text-xs text-slate-500 uppercase tracking-wider">Today's Appointments</p>
+            </div>
+          </div>
+        </Card>
+
+        {/* Confirmed - Emerald/Green */}
+        <Card className="bg-gradient-to-br from-emerald-50 to-emerald-100 border-emerald-200 hover:shadow-lg transition-shadow">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-xl bg-emerald-500/20 flex items-center justify-center">
+              <CheckCircle size={24} className="text-emerald-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold text-slate-800">{confirmedAppointments}</p>
+              <p className="text-xs text-slate-500 uppercase tracking-wider">Confirmed</p>
+            </div>
+          </div>
+        </Card>
+
+        {/* Pending - Amber/Yellow */}
+        <Card className="bg-gradient-to-br from-amber-50 to-amber-100 border-amber-200 hover:shadow-lg transition-shadow">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-xl bg-amber-500/20 flex items-center justify-center">
+              <Clock size={24} className="text-amber-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold text-slate-800">{pendingAppointments}</p>
+              <p className="text-xs text-slate-500 uppercase tracking-wider">Pending</p>
+            </div>
+          </div>
+        </Card>
+      </div>
+
       {/* Calendar Controls */}
       <Card className="flex flex-wrap items-center gap-4">
         <div className="flex items-center gap-2">
@@ -483,14 +635,18 @@ export default function AppointmentsPage() {
         <div className="flex items-center border border-slate-200 rounded-lg overflow-hidden">
           <button
             onClick={() => setViewMode('calendar')}
-            className={`px-3 py-1.5 text-sm font-medium ${viewMode === 'calendar' ? 'bg-primary-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+            className={`px-3 py-1.5 text-sm font-medium transition-colors ${viewMode === 'calendar'
+              ? 'bg-primary-600 text-white'
+              : 'text-slate-600 hover:bg-slate-50'
               }`}
           >
             Calendar
           </button>
           <button
             onClick={() => setViewMode('list')}
-            className={`px-3 py-1.5 text-sm font-medium ${viewMode === 'list' ? 'bg-primary-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+            className={`px-3 py-1.5 text-sm font-medium transition-colors ${viewMode === 'list'
+              ? 'bg-primary-600 text-white'
+              : 'text-slate-600 hover:bg-slate-50'
               }`}
           >
             List
@@ -508,8 +664,8 @@ export default function AppointmentsPage() {
           <Loader2 size={32} className="text-primary-600 animate-spin" />
         </div>
       ) : viewMode === 'calendar' ? (
-        <Card padding="none">
-          <div className="grid grid-cols-7 border-b border-slate-100">
+        <Card padding="none" className="overflow-hidden">
+          <div className="grid grid-cols-7 border-b border-slate-100 bg-slate-50/50">
             {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(day => (
               <div key={day} className="py-3 text-center text-xs font-semibold text-slate-500 uppercase tracking-wider">
                 {day}
@@ -527,12 +683,14 @@ export default function AppointmentsPage() {
               return (
                 <div
                   key={i}
-                  className={`min-h-[100px] border-b border-r border-slate-100 p-1 ${isCurrentMonth ? 'bg-white' : 'bg-slate-50'
-                    } ${selectedDate === dateStr ? 'ring-2 ring-primary-500 ring-inset' : ''}`}
+                  className={`min-h-[100px] border-b border-r border-slate-100 p-1 transition-all ${isCurrentMonth ? 'bg-white' : 'bg-slate-50'
+                    } ${selectedDate === dateStr ? 'ring-2 ring-primary-500 ring-inset shadow-inner' : ''
+                    } hover:bg-slate-50/50 transition-colors`}
                   onClick={() => setSelectedDate(dateStr)}
                 >
-                  <div className={`text-sm font-medium mb-1 ${isToday ? 'bg-primary-600 text-white rounded-full w-6 h-6 flex items-center justify-center' :
-                    isCurrentMonth ? 'text-slate-800' : 'text-slate-400'
+                  <div className={`text-sm font-medium mb-1 ${isToday
+                    ? 'bg-gradient-to-br from-primary-500 to-primary-600 text-white rounded-full w-7 h-7 flex items-center justify-center shadow-sm'
+                    : isCurrentMonth ? 'text-slate-800' : 'text-slate-400'
                     }`}>
                     {day.getDate()}
                   </div>
@@ -541,8 +699,7 @@ export default function AppointmentsPage() {
                       <button
                         key={apt.id}
                         onClick={(e) => { e.stopPropagation(); handleOpenView(apt); }}
-                        className={`text-xs px-1.5 py-0.5 rounded truncate text-left ${STATUS_COLORS[apt.status]
-                          }`}
+                        className={`text-xs px-1.5 py-0.5 rounded truncate text-left transition-colors hover:shadow-sm ${STATUS_COLORS[apt.status]}`}
                       >
                         {apt.start_time?.slice(0, 5)} {apt.patient?.full_name?.split(' ')[0]}
                       </button>
@@ -556,27 +713,19 @@ export default function AppointmentsPage() {
                       </button>
                     )}
                   </div>
-                  {dayAppointments.length === 0 && isCurrentMonth && (
-                    <button
-                      onClick={(e) => { e.stopPropagation(); handleOpenCreate(dateStr); }}
-                      className="text-xs text-slate-300 hover:text-primary-600 mt-1"
-                    >
-                      + Add
-                    </button>
-                  )}
                 </div>
               );
             })}
           </div>
         </Card>
       ) : (
-        <Card padding="none">
+        <Card padding="none" className="overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full">
+            <table className="w-full min-w-[800px]">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-100">
+                <tr className="bg-gradient-to-r from-slate-50 to-slate-100 border-b-2 border-slate-200">
                   {['Date', 'Time', 'Patient', 'Doctor', 'Type', 'Status', 'Actions'].map(h => (
-                    <th key={h} className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">{h}</th>
+                    <th key={h} className="text-left text-xs font-semibold text-slate-600 uppercase tracking-wider px-4 py-3.5 whitespace-nowrap">{h}</th>
                   ))}
                 </tr>
               </thead>
@@ -584,54 +733,61 @@ export default function AppointmentsPage() {
                 {appointments
                   .filter(apt => statusFilter === 'all' || apt.status === statusFilter)
                   .slice(0, 20)
-                  .map(apt => (
-                    <tr key={apt.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="px-5 py-3 text-sm text-slate-800">
+                  .map((apt, index) => (
+                    <tr key={apt.id} className={`hover:bg-slate-50 transition-colors ${index % 2 === 0 ? 'bg-white' : 'bg-slate-50/50'}`}>
+                      <td className="px-4 py-3.5 text-sm text-slate-800 whitespace-nowrap">
                         {new Date(apt.appointment_date).toLocaleDateString('en-PK', {
                           weekday: 'short',
                           month: 'short',
                           day: 'numeric',
                         })}
                       </td>
-                      <td className="px-5 py-3 text-sm text-slate-600">
+                      <td className="px-4 py-3.5 text-sm text-slate-600 whitespace-nowrap">
                         {formatTime(apt.start_time)}
                       </td>
-                      <td className="px-5 py-3 text-sm font-medium text-slate-800">
+                      <td className="px-4 py-3.5 text-sm font-medium text-slate-800">
                         {apt.patient?.full_name || 'Unknown'}
                       </td>
-                      <td className="px-5 py-3 text-sm text-slate-600">
+                      <td className="px-4 py-3.5 text-sm text-slate-600">
                         {getDoctorName(apt.doctor)}
                       </td>
-                      <td className="px-5 py-3 text-sm text-slate-600 capitalize">
+                      <td className="px-4 py-3.5 text-sm text-slate-600 capitalize">
                         {apt.type?.replace('_', ' ')}
                       </td>
-                      <td className="px-5 py-3">
-                        <span className={`px-2 py-1 rounded-full text-xs font-semibold ${STATUS_COLORS[apt.status]}`}>
+                      <td className="px-4 py-3.5">
+                        <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${STATUS_COLORS[apt.status]}`}>
                           {STATUS_LABELS[apt.status]}
                         </span>
                       </td>
-                      <td className="px-5 py-3">
+                      <td className="px-4 py-3.5">
                         <div className="flex items-center gap-1">
                           <button
                             onClick={() => handleOpenView(apt)}
-                            className="p-2 text-slate-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
+                            className="p-1.5 text-slate-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
                             title="View"
                           >
-                            <Eye size={14} />
+                            <Eye size={15} />
                           </button>
                           <button
                             onClick={() => handleOpenEdit(apt)}
-                            className="p-2 text-slate-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
+                            className="p-1.5 text-slate-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
                             title="Edit"
                           >
-                            <Edit2 size={14} />
+                            <Edit2 size={15} />
+                          </button>
+                          <button
+                            onClick={() => handleOpenReschedule(apt)}
+                            className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
+                            title="Reschedule"
+                          >
+                            <Repeat size={15} />
                           </button>
                           <button
                             onClick={() => setDeleteConfirm(apt.id)}
-                            className="p-2 text-slate-400 hover:text-danger-600 hover:bg-danger-50 rounded-lg transition-colors"
+                            className="p-1.5 text-slate-400 hover:text-danger-600 hover:bg-danger-50 rounded-lg transition-colors"
                             title="Delete"
                           >
-                            <Trash2 size={14} />
+                            <Trash2 size={15} />
                           </button>
                         </div>
                       </td>
@@ -647,7 +803,8 @@ export default function AppointmentsPage() {
       {selectedDate && (
         <Card>
           <div className="flex items-center justify-between mb-4">
-            <h3 className="font-semibold text-slate-800">
+            <h3 className="font-semibold text-slate-800 flex items-center gap-2">
+              <Calendar size={18} className="text-primary-500" />
               {new Date(selectedDate + 'T00:00').toLocaleDateString('en-US', {
                 weekday: 'long',
                 month: 'long',
@@ -660,14 +817,14 @@ export default function AppointmentsPage() {
             </Button>
           </div>
           {getAppointmentsForDate(new Date(selectedDate)).length === 0 ? (
-            <p className="text-slate-500 text-sm">No appointments scheduled</p>
+            <p className="text-slate-500 text-sm text-center py-4">No appointments scheduled</p>
           ) : (
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {getAppointmentsForDate(new Date(selectedDate)).map(apt => (
                 <div
                   key={apt.id}
                   onClick={() => handleOpenView(apt)}
-                  className="p-3 bg-slate-50 rounded-lg cursor-pointer hover:bg-slate-100 transition-colors"
+                  className="p-3 bg-slate-50 rounded-lg cursor-pointer hover:bg-slate-100 transition-all hover:shadow-md"
                 >
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-sm font-medium text-slate-800">
@@ -686,7 +843,7 @@ export default function AppointmentsPage() {
         </Card>
       )}
 
-      {/* Delete Confirmation Modal (for list view) */}
+      {/* Delete Confirmation Modal */}
       {deleteConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={() => setDeleteConfirm(null)} />
@@ -723,12 +880,13 @@ export default function AppointmentsPage() {
           <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={handleCloseModal} />
           <div className="relative bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
             <div className="sticky top-0 bg-white px-6 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-slate-800">
-                {modalMode === 'create' && 'Book Appointment'}
-                {modalMode === 'edit' && 'Edit Appointment'}
-                {modalMode === 'view' && 'Appointment Details'}
+              <h2 className="text-lg font-semibold text-slate-800 flex items-center gap-2">
+                {modalMode === 'create' && <><Plus size={20} className="text-primary-600" /> Book Appointment</>}
+                {modalMode === 'edit' && <><Edit2 size={20} className="text-primary-600" /> Edit Appointment</>}
+                {modalMode === 'view' && <><Eye size={20} className="text-primary-600" /> Appointment Details</>}
+                {modalMode === 'reschedule' && <><Repeat size={20} className="text-amber-600" /> Reschedule Appointment</>}
               </h2>
-              <button onClick={handleCloseModal} className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg">
+              <button onClick={handleCloseModal} className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition-colors">
                 <X size={20} />
               </button>
             </div>
@@ -736,22 +894,14 @@ export default function AppointmentsPage() {
             <div className="p-6">
               {modalMode === 'view' && selectedAppointment ? (
                 <div className="flex flex-col gap-4">
-                  {/* Status Section - Similar to the design */}
                   <div className="flex items-center gap-3 flex-wrap">
-                    {/* Main Status Pill - Cancelled or Confirmed */}
-                    <div className={`px-4 py-2 rounded-full text-sm font-semibold flex items-center gap-2 ${selectedAppointment.status === 'cancelled'
-                      ? 'bg-red-100 text-red-700 border border-red-200'
-                      : selectedAppointment.status === 'confirmed'
-                        ? 'bg-green-100 text-green-700 border border-green-200'
-                        : STATUS_COLORS[selectedAppointment.status]
-                      }`}>
+                    <div className={`px-4 py-2 rounded-full text-sm font-semibold flex items-center gap-2 ${STATUS_COLORS[selectedAppointment.status]}`}>
                       {selectedAppointment.status === 'cancelled' && <X size={14} />}
                       {selectedAppointment.status === 'confirmed' && <CheckCircle size={14} />}
                       {selectedAppointment.status !== 'cancelled' && selectedAppointment.status !== 'confirmed' && selectedAppointment.status === 'scheduled' && <Clock size={14} />}
                       {STATUS_LABELS[selectedAppointment.status]}
                     </div>
 
-                    {/* Follow Up Pill - Always visible like in the design */}
                     {selectedAppointment.type === 'follow_up' && (
                       <div className="px-4 py-2 rounded-full text-sm font-semibold flex items-center gap-2 bg-blue-100 text-blue-700 border border-blue-200">
                         <Clock size={14} />
@@ -759,7 +909,6 @@ export default function AppointmentsPage() {
                       </div>
                     )}
 
-                    {/* Edit Button */}
                     <button
                       onClick={() => handleOpenEdit(selectedAppointment)}
                       className="ml-auto p-2 text-slate-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
@@ -767,12 +916,18 @@ export default function AppointmentsPage() {
                     >
                       <Edit2 size={18} />
                     </button>
+                    <button
+                      onClick={() => handleOpenReschedule(selectedAppointment)}
+                      className="p-2 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
+                      title="Reschedule"
+                    >
+                      <Repeat size={18} />
+                    </button>
                   </div>
 
-                  {/* Date and Time */}
                   <div className="grid grid-cols-2 gap-4">
-                    <div className="p-4 bg-slate-50 rounded-lg">
-                      <p className="text-xs text-slate-500 uppercase mb-1">Date</p>
+                    <div className="p-4 bg-gradient-to-br from-slate-50 to-slate-100/50 rounded-lg border border-slate-200/50">
+                      <p className="text-xs text-slate-500 uppercase mb-1 flex items-center gap-1"><Calendar size={12} /> Date</p>
                       <p className="font-medium text-slate-800">
                         {new Date(selectedAppointment.appointment_date).toLocaleDateString('en-PK', {
                           weekday: 'long',
@@ -781,16 +936,15 @@ export default function AppointmentsPage() {
                         })}
                       </p>
                     </div>
-                    <div className="p-4 bg-slate-50 rounded-lg">
-                      <p className="text-xs text-slate-500 uppercase mb-1">Time</p>
+                    <div className="p-4 bg-gradient-to-br from-slate-50 to-slate-100/50 rounded-lg border border-slate-200/50">
+                      <p className="text-xs text-slate-500 uppercase mb-1 flex items-center gap-1"><Clock size={12} /> Time</p>
                       <p className="font-medium text-slate-800">
                         {formatTime(selectedAppointment.start_time)} – {formatTime(selectedAppointment.end_time)}
                       </p>
                     </div>
                   </div>
 
-                  {/* Patient Info */}
-                  <div className="p-4 bg-primary-50 rounded-lg">
+                  <div className="p-4 bg-gradient-to-br from-primary-50 to-primary-100/50 rounded-lg border border-primary-200/50">
                     <p className="text-xs text-primary-600 uppercase mb-2 flex items-center gap-2">
                       <User size={14} /> Patient
                     </p>
@@ -798,8 +952,7 @@ export default function AppointmentsPage() {
                     <p className="text-sm text-slate-500">MRN: {selectedAppointment.patient?.mrn}</p>
                   </div>
 
-                  {/* Doctor Info */}
-                  <div className="p-4 bg-slate-50 rounded-lg">
+                  <div className="p-4 bg-gradient-to-br from-slate-50 to-slate-100/50 rounded-lg border border-slate-200/50">
                     <p className="text-xs text-slate-500 uppercase mb-2 flex items-center gap-2">
                       <Stethoscope size={14} /> Doctor
                     </p>
@@ -808,38 +961,25 @@ export default function AppointmentsPage() {
                   </div>
 
                   {selectedAppointment.notes && (
-                    <div className="p-4 bg-slate-50 rounded-lg">
+                    <div className="p-4 bg-slate-50 rounded-lg border border-slate-200">
                       <p className="text-xs text-slate-500 uppercase mb-2">Notes</p>
                       <p className="text-sm text-slate-700">{selectedAppointment.notes}</p>
                     </div>
                   )}
 
-                  {/* Status Actions - Toggle between Confirmed and Cancelled */}
                   <div className="flex flex-wrap gap-3 pt-4 border-t border-slate-100">
-                    {/* Toggle Button: If cancelled -> show Confirm, If confirmed -> show Cancel */}
                     {selectedAppointment.status === 'cancelled' && (
-                      <Button
-                        variant="secondary"
-                        className="flex-1"
-                        icon={<CheckCircle size={16} />}
-                        onClick={() => handleToggleStatus(selectedAppointment)}
-                      >
+                      <Button variant="secondary" className="flex-1" icon={<CheckCircle size={16} />} onClick={() => handleToggleStatus(selectedAppointment)}>
                         Mark as Confirmed
                       </Button>
                     )}
 
                     {selectedAppointment.status === 'confirmed' && (
-                      <Button
-                        variant="danger"
-                        className="flex-1"
-                        icon={<X size={16} />}
-                        onClick={() => handleToggleStatus(selectedAppointment)}
-                      >
+                      <Button variant="danger" className="flex-1" icon={<X size={16} />} onClick={() => handleToggleStatus(selectedAppointment)}>
                         Mark as Cancelled
                       </Button>
                     )}
 
-                    {/* Other status actions */}
                     {selectedAppointment.status === 'scheduled' && (
                       <>
                         <Button variant="secondary" className="flex-1" icon={<CheckCircle size={16} />} onClick={() => handleConfirmAppointment(selectedAppointment)}>
@@ -858,63 +998,121 @@ export default function AppointmentsPage() {
                     )}
                   </div>
                 </div>
-              ) : (
-                <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-                  {/* Patient Select */}
+              ) : modalMode === 'reschedule' && selectedAppointment ? (
+                <form onSubmit={handleRescheduleSubmit} className="flex flex-col gap-4">
+                  <div className="p-4 bg-amber-50 rounded-lg border border-amber-200">
+                    <p className="text-sm text-amber-700 flex items-center gap-2">
+                      <Repeat size={16} />
+                      Rescheduling appointment for <strong>{selectedAppointment.patient?.full_name}</strong>
+                    </p>
+                  </div>
+
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                      Patient <span className="text-danger-500">*</span>
+                      New Date <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={rescheduleData.appointment_date}
+                      onChange={e => setRescheduleData(prev => ({ ...prev, appointment_date: e.target.value }))}
+                      min={today}
+                      className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 transition-all ${rescheduleErrors.appointment_date ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'}`}
+                    />
+                    {rescheduleErrors.appointment_date && <p className="text-xs text-red-500 mt-1">{rescheduleErrors.appointment_date}</p>}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1.5">Start Time *</label>
+                      <select
+                        value={rescheduleData.start_time}
+                        onChange={e => setRescheduleData(prev => ({
+                          ...prev,
+                          start_time: e.target.value,
+                          end_time: calculateEndTime(e.target.value),
+                        }))}
+                        className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 transition-all ${rescheduleErrors.start_time ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'}`}
+                      >
+                        <option value="">Select...</option>
+                        {TIME_SLOTS.map(t => (
+                          <option key={t} value={t}>{formatTime(t)}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1.5">End Time *</label>
+                      <select
+                        value={rescheduleData.end_time}
+                        onChange={e => setRescheduleData(prev => ({ ...prev, end_time: e.target.value }))}
+                        className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 transition-all ${rescheduleErrors.end_time ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'}`}
+                      >
+                        <option value="">Select...</option>
+                        {TIME_SLOTS.filter(t => !rescheduleData.start_time || t > rescheduleData.start_time).map(t => (
+                          <option key={t} value={t}>{formatTime(t)}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex gap-3 pt-4 border-t border-slate-100">
+                    <Button type="button" variant="ghost" className="w-full" onClick={handleCloseModal}>
+                      Cancel
+                    </Button>
+                    <Button type="submit" className="w-full" loading={formLoading} icon={<Repeat size={16} />}>
+                      Reschedule
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                      Patient <span className="text-red-500">*</span>
                     </label>
                     <select
                       value={formData.patient_id}
                       onChange={e => setFormData(prev => ({ ...prev, patient_id: e.target.value }))}
-                      className={`w-full px-3 py-2 text-sm border rounded-lg ${formErrors.patient_id ? 'border-danger-400' : 'border-slate-200'
-                        }`}
+                      className={`w-full px-3 py-2 text-sm border rounded-lg transition-all ${formErrors.patient_id ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'}`}
                     >
                       <option value="">Select patient...</option>
                       {patients.map(p => (
                         <option key={p.id} value={p.id}>{p.full_name} ({p.mrn})</option>
                       ))}
                     </select>
-                    {formErrors.patient_id && <p className="text-xs text-danger-500 mt-1">{formErrors.patient_id}</p>}
+                    {formErrors.patient_id && <p className="text-xs text-red-500 mt-1">{formErrors.patient_id}</p>}
                   </div>
 
-                  {/* Doctor Select */}
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                      Doctor <span className="text-danger-500">*</span>
+                      Doctor <span className="text-red-500">*</span>
                     </label>
                     <select
                       value={formData.doctor_id}
                       onChange={e => setFormData(prev => ({ ...prev, doctor_id: e.target.value }))}
-                      className={`w-full px-3 py-2 text-sm border rounded-lg ${formErrors.doctor_id ? 'border-danger-400' : 'border-slate-200'
-                        }`}
+                      className={`w-full px-3 py-2 text-sm border rounded-lg transition-all ${formErrors.doctor_id ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'}`}
                     >
                       <option value="">Select doctor...</option>
                       {doctors.map(d => (
                         <option key={d.id} value={d.id}>{d.full_name || d.specialization}</option>
                       ))}
                     </select>
-                    {formErrors.doctor_id && <p className="text-xs text-danger-500 mt-1">{formErrors.doctor_id}</p>}
+                    {formErrors.doctor_id && <p className="text-xs text-red-500 mt-1">{formErrors.doctor_id}</p>}
                   </div>
 
-                  {/* Date */}
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                      Date <span className="text-danger-500">*</span>
+                      Date <span className="text-red-500">*</span>
                     </label>
                     <input
                       type="date"
                       value={formData.appointment_date}
                       onChange={e => setFormData(prev => ({ ...prev, appointment_date: e.target.value }))}
                       min={today}
-                      className={`w-full px-3 py-2 text-sm border rounded-lg ${formErrors.appointment_date ? 'border-danger-400' : 'border-slate-200'
-                        }`}
+                      className={`w-full px-3 py-2 text-sm border rounded-lg transition-all ${formErrors.appointment_date ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'}`}
                     />
-                    {formErrors.appointment_date && <p className="text-xs text-danger-500 mt-1">{formErrors.appointment_date}</p>}
+                    {formErrors.appointment_date && <p className="text-xs text-red-500 mt-1">{formErrors.appointment_date}</p>}
                   </div>
 
-                  {/* Time */}
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <label className="block text-sm font-medium text-slate-700 mb-1.5">Start Time *</label>
@@ -925,8 +1123,7 @@ export default function AppointmentsPage() {
                           start_time: e.target.value,
                           end_time: calculateEndTime(e.target.value),
                         }))}
-                        className={`w-full px-3 py-2 text-sm border rounded-lg ${formErrors.start_time ? 'border-danger-400' : 'border-slate-200'
-                          }`}
+                        className={`w-full px-3 py-2 text-sm border rounded-lg transition-all ${formErrors.start_time ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'}`}
                       >
                         <option value="">Select...</option>
                         {TIME_SLOTS.map(t => (
@@ -939,8 +1136,7 @@ export default function AppointmentsPage() {
                       <select
                         value={formData.end_time}
                         onChange={e => setFormData(prev => ({ ...prev, end_time: e.target.value }))}
-                        className={`w-full px-3 py-2 text-sm border rounded-lg ${formErrors.end_time ? 'border-danger-400' : 'border-slate-200'
-                          }`}
+                        className={`w-full px-3 py-2 text-sm border rounded-lg transition-all ${formErrors.end_time ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'}`}
                       >
                         <option value="">Select...</option>
                         {TIME_SLOTS.filter(t => !formData.start_time || t > formData.start_time).map(t => (
@@ -950,13 +1146,12 @@ export default function AppointmentsPage() {
                     </div>
                   </div>
 
-                  {/* Type */}
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1.5">Type</label>
                     <select
                       value={formData.type}
                       onChange={e => setFormData(prev => ({ ...prev, type: e.target.value as AppointmentType }))}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200"
                     >
                       <option value="consultation">Consultation</option>
                       <option value="follow_up">Follow Up</option>
@@ -964,20 +1159,18 @@ export default function AppointmentsPage() {
                     </select>
                   </div>
 
-                  {/* Notes */}
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1.5">Notes</label>
                     <textarea
                       value={formData.notes}
                       onChange={e => setFormData(prev => ({ ...prev, notes: e.target.value }))}
                       rows={2}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg resize-none"
+                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg resize-none focus:outline-none focus:ring-2 focus:ring-primary-200"
                       placeholder="Reason for visit, symptoms, etc."
                     />
                   </div>
 
-                  {/* Submit */}
-                  <div className="flex gap-3 pt-4">
+                  <div className="flex gap-3 pt-4 border-t border-slate-100">
                     <Button type="button" variant="ghost" className="w-full" onClick={handleCloseModal}>
                       Cancel
                     </Button>

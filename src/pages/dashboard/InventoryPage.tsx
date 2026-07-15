@@ -17,6 +17,7 @@ import {
   TrendingDown,
   Pill,
   Box,
+  Eye,
 } from 'lucide-react';
 import Card from '../../components/Card';
 import Button from '../../components/Button';
@@ -150,7 +151,7 @@ export default function InventoryPage() {
 
   // Modal state
   const [showModal, setShowModal] = useState(false);
-  const [modalMode, setModalMode] = useState<'create' | 'edit'>('create');
+  const [modalMode, setModalMode] = useState<'create' | 'edit' | 'view'>('create');
   const [selectedItem, setSelectedItem] = useState<InventoryItem | null>(null);
   const [formLoading, setFormLoading] = useState(false);
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
@@ -262,6 +263,12 @@ export default function InventoryPage() {
     setShowModal(true);
   };
 
+  const handleOpenView = (item: InventoryItem) => {
+    setSelectedItem(item);
+    setModalMode('view');
+    setShowModal(true);
+  };
+
   const handleOpenEdit = (item: InventoryItem) => {
     setFormData({
       name: item.name,
@@ -361,7 +368,6 @@ export default function InventoryPage() {
 
         addToast('success', 'Inventory item added successfully');
 
-        // Fire low-stock / near-expiry notifications for newly created items
         const newItem = data as InventoryItem;
         const stock = getStockState(newItem);
         const expiry = getExpiryState(newItem);
@@ -373,7 +379,7 @@ export default function InventoryPage() {
             type: 'low_inventory',
             related_id: newItem.id,
             related_type: 'inventory',
-          }).catch(() => {});
+          }).catch(() => { });
         }
         if (expiry === 'expired' || expiry === 'near') {
           await createNotification({
@@ -382,7 +388,7 @@ export default function InventoryPage() {
             type: 'low_inventory',
             related_id: newItem.id,
             related_type: 'inventory',
-          }).catch(() => {});
+          }).catch(() => { });
         }
       } else if (modalMode === 'edit' && selectedItem) {
         const { error } = await supabase
@@ -394,7 +400,6 @@ export default function InventoryPage() {
 
         addToast('success', 'Inventory item updated successfully');
 
-        // Check for new low-stock condition after edit
         const updated: InventoryItem = { ...selectedItem, ...payload };
         const stock = getStockState(updated);
         if (stock === 'out' || stock === 'low') {
@@ -404,7 +409,7 @@ export default function InventoryPage() {
             type: 'low_inventory',
             related_id: updated.id,
             related_type: 'inventory',
-          }).catch(() => {});
+          }).catch(() => { });
         }
       }
 
@@ -462,7 +467,7 @@ export default function InventoryPage() {
     const state = getStockState(item);
     if (state === 'out') {
       return (
-        <span className="px-2 py-1 rounded-full text-xs font-semibold bg-danger-100 text-danger-700">
+        <span className="px-2 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-700">
           Out of Stock
         </span>
       );
@@ -475,7 +480,7 @@ export default function InventoryPage() {
       );
     }
     return (
-      <span className="px-2 py-1 rounded-full text-xs font-semibold bg-secondary-100 text-secondary-700">
+      <span className="px-2 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-700">
         In Stock
       </span>
     );
@@ -486,8 +491,8 @@ export default function InventoryPage() {
     const max = Math.max(item.reorder_level * 2, item.quantity, 1);
     const pct = Math.min(100, Math.round((item.quantity / max) * 100));
 
-    let barColor = 'bg-secondary-500';
-    if (state === 'out') barColor = 'bg-danger-500';
+    let barColor = 'bg-emerald-500';
+    if (state === 'out') barColor = 'bg-red-500';
     else if (state === 'low') barColor = 'bg-amber-500';
 
     return (
@@ -512,15 +517,15 @@ export default function InventoryPage() {
 
     const state = getExpiryState(item);
     const days = daysUntil(item.expiry_date);
-    let colorClass = 'text-secondary-600';
+    let colorClass = 'text-emerald-600';
     let bgClass = '';
     let badge: React.ReactNode = null;
 
     if (state === 'expired') {
-      colorClass = 'text-danger-700';
-      bgClass = 'bg-danger-50';
+      colorClass = 'text-red-700';
+      bgClass = 'bg-red-50';
       badge = (
-        <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-bold bg-danger-100 text-danger-700 uppercase">
+        <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-100 text-red-700 uppercase">
           Expired
         </span>
       );
@@ -546,38 +551,6 @@ export default function InventoryPage() {
   };
 
   // -------------------------------------------------------------------------
-  // Summary card component
-  // -------------------------------------------------------------------------
-
-  const SummaryCard = ({
-    icon,
-    label,
-    value,
-    color,
-    bgColor,
-    ringColor,
-  }: {
-    icon: React.ReactNode;
-    label: string;
-    value: number;
-    color: string;
-    bgColor: string;
-    ringColor: string;
-  }) => (
-    <Card className="relative overflow-hidden">
-      <div className="flex items-center gap-4">
-        <div className={`w-12 h-12 rounded-xl ${bgColor} flex items-center justify-center ${ringColor}`}>
-          {icon}
-        </div>
-        <div>
-          <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">{label}</p>
-          <p className={`text-2xl font-bold ${color}`}>{value}</p>
-        </div>
-      </div>
-    </Card>
-  );
-
-  // -------------------------------------------------------------------------
   // Render
   // -------------------------------------------------------------------------
 
@@ -601,56 +574,73 @@ export default function InventoryPage() {
         </Button>
       </div>
 
-      {/* Summary Cards */}
+      {/* Summary Cards - All Different Colors - NO REPEATED COLORS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <SummaryCard
-          icon={<Package size={24} className="text-primary-600" />}
-          label="Total Items"
-          value={summary.total}
-          color="text-primary-700"
-          bgColor="bg-primary-100"
-          ringColor="ring-2 ring-primary-50"
-        />
-        <SummaryCard
-          icon={<TrendingDown size={24} className="text-amber-600" />}
-          label="Low Stock"
-          value={summary.lowStock}
-          color="text-amber-700"
-          bgColor="bg-amber-100"
-          ringColor="ring-2 ring-amber-50"
-        />
-        <SummaryCard
-          icon={<Clock size={24} className="text-orange-600" />}
-          label="Expiring Soon"
-          value={summary.expiringSoon}
-          color="text-orange-700"
-          bgColor="bg-orange-100"
-          ringColor="ring-2 ring-orange-50"
-        />
-        <SummaryCard
-          icon={<PackageX size={24} className="text-danger-600" />}
-          label="Out of Stock"
-          value={summary.outOfStock}
-          color="text-danger-700"
-          bgColor="bg-danger-100"
-          ringColor="ring-2 ring-danger-50"
-        />
+        {/* Total Items - Primary/Blue */}
+        <Card className="bg-gradient-to-br from-blue-50 to-blue-100 border-blue-200 hover:shadow-lg transition-shadow">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-xl bg-blue-500/20 flex items-center justify-center">
+              <Package size={24} className="text-blue-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold text-blue-700">{summary.total}</p>
+              <p className="text-xs text-slate-500 uppercase tracking-wider">Total Items</p>
+            </div>
+          </div>
+        </Card>
+
+        {/* Low Stock - Amber/Yellow */}
+        <Card className="bg-gradient-to-br from-amber-50 to-amber-100 border-amber-200 hover:shadow-lg transition-shadow">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-xl bg-amber-500/20 flex items-center justify-center">
+              <TrendingDown size={24} className="text-amber-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold text-amber-700">{summary.lowStock}</p>
+              <p className="text-xs text-slate-500 uppercase tracking-wider">Low Stock</p>
+            </div>
+          </div>
+        </Card>
+
+        {/* Expiring Soon - Purple/Indigo */}
+        <Card className="bg-gradient-to-br from-purple-50 to-purple-100 border-purple-200 hover:shadow-lg transition-shadow">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-xl bg-purple-500/20 flex items-center justify-center">
+              <Clock size={24} className="text-purple-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold text-purple-700">{summary.expiringSoon}</p>
+              <p className="text-xs text-slate-500 uppercase tracking-wider">Expiring Soon</p>
+            </div>
+          </div>
+        </Card>
+
+        {/* Out of Stock - Rose/Pink */}
+        <Card className="bg-gradient-to-br from-rose-50 to-rose-100 border-rose-200 hover:shadow-lg transition-shadow">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-xl bg-rose-500/20 flex items-center justify-center">
+              <PackageX size={24} className="text-rose-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold text-rose-700">{summary.outOfStock}</p>
+              <p className="text-xs text-slate-500 uppercase tracking-wider">Out of Stock</p>
+            </div>
+          </div>
+        </Card>
       </div>
 
       {/* Alerts banner */}
       {(summary.expired > 0 || summary.outOfStock > 0) && (
-        <div className={`flex items-center gap-3 p-4 rounded-lg border ${
-          summary.expired > 0
-            ? 'bg-danger-50 border-danger-200'
+        <div className={`flex items-center gap-3 p-4 rounded-lg border ${summary.expired > 0
+            ? 'bg-red-50 border-red-200'
             : 'bg-amber-50 border-amber-200'
-        }`}>
+          }`}>
           <AlertTriangle
             size={20}
-            className={summary.expired > 0 ? 'text-danger-600' : 'text-amber-600'}
+            className={summary.expired > 0 ? 'text-red-600' : 'text-amber-600'}
           />
-          <p className={`text-sm font-medium ${
-            summary.expired > 0 ? 'text-danger-800' : 'text-amber-800'
-          }`}>
+          <p className={`text-sm font-medium ${summary.expired > 0 ? 'text-red-800' : 'text-amber-800'
+            }`}>
             {summary.expired > 0 && `${summary.expired} item(s) have expired and need disposal. `}
             {summary.outOfStock > 0 && `${summary.outOfStock} item(s) are out of stock and need restocking.`}
           </p>
@@ -727,38 +717,37 @@ export default function InventoryPage() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full">
+            <table className="w-full min-w-[900px]">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-100">
-                  <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">Name</th>
-                  <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">Type</th>
-                  <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">Stock</th>
-                  <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">Reorder Level</th>
-                  <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">Expiry</th>
-                  <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">Status</th>
-                  <th className="text-right text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">Actions</th>
+                <tr className="bg-gradient-to-r from-slate-50 to-slate-100 border-b-2 border-slate-200">
+                  <th className="text-left text-xs font-semibold text-slate-600 uppercase tracking-wider px-5 py-3">Name</th>
+                  <th className="text-left text-xs font-semibold text-slate-600 uppercase tracking-wider px-5 py-3">Type</th>
+                  <th className="text-left text-xs font-semibold text-slate-600 uppercase tracking-wider px-5 py-3">Stock</th>
+                  <th className="text-left text-xs font-semibold text-slate-600 uppercase tracking-wider px-5 py-3">Reorder Level</th>
+                  <th className="text-left text-xs font-semibold text-slate-600 uppercase tracking-wider px-5 py-3">Expiry</th>
+                  <th className="text-left text-xs font-semibold text-slate-600 uppercase tracking-wider px-5 py-3">Status</th>
+                  <th className="text-center text-xs font-semibold text-slate-600 uppercase tracking-wider px-5 py-3">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredItems.map(item => {
+                {filteredItems.map((item, index) => {
                   const stockState = getStockState(item);
                   const rowBg =
                     getExpiryState(item) === 'expired'
-                      ? 'bg-danger-50/30'
+                      ? 'bg-red-50/30'
                       : stockState === 'out'
                         ? 'bg-slate-50/50'
-                        : 'hover:bg-slate-50';
+                        : index % 2 === 0 ? 'bg-white' : 'bg-slate-50/50';
 
                   return (
-                    <tr key={item.id} className={`transition-colors ${rowBg}`}>
+                    <tr key={item.id} className={`hover:bg-slate-50 transition-colors ${rowBg}`}>
                       {/* Name + category */}
                       <td className="px-5 py-4">
                         <div className="flex items-center gap-3">
-                          <div className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                            item.type === 'medication'
-                              ? 'bg-primary-100 text-primary-700'
-                              : 'bg-secondary-100 text-secondary-700'
-                          }`}>
+                          <div className={`w-9 h-9 rounded-lg flex items-center justify-center ${item.type === 'medication'
+                              ? 'bg-blue-100 text-blue-700'
+                              : 'bg-emerald-100 text-emerald-700'
+                            }`}>
                             {item.type === 'medication'
                               ? <Pill size={16} />
                               : <Box size={16} />}
@@ -774,11 +763,10 @@ export default function InventoryPage() {
 
                       {/* Type */}
                       <td className="px-5 py-4">
-                        <span className={`px-2 py-1 rounded-full text-xs font-medium capitalize ${
-                          item.type === 'medication'
-                            ? 'bg-primary-50 text-primary-700'
-                            : 'bg-secondary-50 text-secondary-700'
-                        }`}>
+                        <span className={`px-2 py-1 rounded-full text-xs font-medium capitalize ${item.type === 'medication'
+                            ? 'bg-blue-50 text-blue-700'
+                            : 'bg-emerald-50 text-emerald-700'
+                          }`}>
                           {item.type}
                         </span>
                       </td>
@@ -814,20 +802,27 @@ export default function InventoryPage() {
 
                       {/* Actions */}
                       <td className="px-5 py-4">
-                        <div className="flex items-center justify-end gap-1">
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            onClick={() => handleOpenView(item)}
+                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                            title="View"
+                          >
+                            <Eye size={15} />
+                          </button>
                           <button
                             onClick={() => handleOpenEdit(item)}
-                            className="p-2 text-slate-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
+                            className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
                             title="Edit"
                           >
-                            <Edit2 size={16} />
+                            <Edit2 size={15} />
                           </button>
                           <button
                             onClick={() => handleDeleteClick(item)}
-                            className="p-2 text-slate-400 hover:text-danger-600 hover:bg-danger-50 rounded-lg transition-colors"
+                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
                             title="Delete"
                           >
-                            <Trash2 size={16} />
+                            <Trash2 size={15} />
                           </button>
                         </div>
                       </td>
@@ -840,7 +835,7 @@ export default function InventoryPage() {
         )}
       </Card>
 
-      {/* Add / Edit Modal */}
+      {/* Add / Edit / View Modal */}
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={handleCloseModal} />
@@ -848,15 +843,22 @@ export default function InventoryPage() {
             {/* Modal Header */}
             <div className="sticky top-0 bg-white px-6 py-4 border-b border-slate-100 flex items-center justify-between z-10">
               <h2 className="text-lg font-semibold text-slate-800 flex items-center gap-2">
-                {modalMode === 'create' ? (
+                {modalMode === 'create' && (
                   <>
                     <Plus size={20} className="text-primary-600" />
                     Add Inventory Item
                   </>
-                ) : (
+                )}
+                {modalMode === 'edit' && (
                   <>
                     <Edit2 size={20} className="text-primary-600" />
                     Edit Inventory Item
+                  </>
+                )}
+                {modalMode === 'view' && selectedItem && (
+                  <>
+                    <Eye size={20} className="text-primary-600" />
+                    Item Details
                   </>
                 )}
               </h2>
@@ -869,214 +871,289 @@ export default function InventoryPage() {
             </div>
 
             {/* Modal Body */}
-            <form onSubmit={handleSubmit} className="p-6 flex flex-col gap-5">
-              {/* Name */}
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                  Item Name <span className="text-danger-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  value={formData.name}
-                  onChange={e => handleFieldChange('name', e.target.value)}
-                  className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 ${
-                    formErrors.name ? 'border-danger-400' : 'border-slate-200 focus:border-primary-500'
-                  }`}
-                  placeholder="e.g., Paracetamol 500mg"
-                />
-                {formErrors.name && (
-                  <p className="text-xs text-danger-500 mt-1">{formErrors.name}</p>
-                )}
-              </div>
+            {modalMode === 'view' && selectedItem ? (
+              <div className="p-6 flex flex-col gap-5">
+                {/* Item Info Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="p-4 bg-gradient-to-br from-blue-50 to-blue-100/50 rounded-lg border border-blue-200/50">
+                    <p className="text-xs text-blue-600 uppercase mb-1">Item Name</p>
+                    <p className="font-semibold text-slate-800">{selectedItem.name}</p>
+                  </div>
+                  <div className="p-4 bg-gradient-to-br from-purple-50 to-purple-100/50 rounded-lg border border-purple-200/50">
+                    <p className="text-xs text-purple-600 uppercase mb-1">Type</p>
+                    <span className={`px-2 py-1 rounded-full text-xs font-medium capitalize ${selectedItem.type === 'medication'
+                        ? 'bg-blue-50 text-blue-700'
+                        : 'bg-emerald-50 text-emerald-700'
+                      }`}>
+                      {selectedItem.type}
+                    </span>
+                  </div>
+                  <div className="p-4 bg-gradient-to-br from-amber-50 to-amber-100/50 rounded-lg border border-amber-200/50">
+                    <p className="text-xs text-amber-600 uppercase mb-1">Category</p>
+                    <p className="font-semibold text-slate-800">{selectedItem.category || '-'}</p>
+                  </div>
+                  <div className="p-4 bg-gradient-to-br from-emerald-50 to-emerald-100/50 rounded-lg border border-emerald-200/50">
+                    <p className="text-xs text-emerald-600 uppercase mb-1">Supplier</p>
+                    <p className="font-semibold text-slate-800">{selectedItem.supplier || '-'}</p>
+                  </div>
+                  <div className="p-4 bg-gradient-to-br from-cyan-50 to-cyan-100/50 rounded-lg border border-cyan-200/50">
+                    <p className="text-xs text-cyan-600 uppercase mb-1">Stock</p>
+                    <p className="font-semibold text-slate-800">{selectedItem.quantity} {selectedItem.unit}</p>
+                    <p className="text-sm text-slate-500">Reorder: {selectedItem.reorder_level} {selectedItem.unit}</p>
+                  </div>
+                  <div className="p-4 bg-gradient-to-br from-rose-50 to-rose-100/50 rounded-lg border border-rose-200/50">
+                    <p className="text-xs text-rose-600 uppercase mb-1">Price per Unit</p>
+                    <p className="font-semibold text-slate-800">{formatCurrency(selectedItem.price_per_unit)}</p>
+                  </div>
+                  <div className="p-4 bg-gradient-to-br from-indigo-50 to-indigo-100/50 rounded-lg border border-indigo-200/50">
+                    <p className="text-xs text-indigo-600 uppercase mb-1">Batch Number</p>
+                    <p className="font-semibold text-slate-800">{selectedItem.batch_number || '-'}</p>
+                  </div>
+                  <div className="p-4 bg-gradient-to-br from-orange-50 to-orange-100/50 rounded-lg border border-orange-200/50">
+                    <p className="text-xs text-orange-600 uppercase mb-1">Expiry Date</p>
+                    <p className="font-semibold text-slate-800">{formatDate(selectedItem.expiry_date)}</p>
+                  </div>
+                  <div className="sm:col-span-2 p-4 bg-gradient-to-br from-slate-50 to-slate-100/50 rounded-lg border border-slate-200/50">
+                    <p className="text-xs text-slate-500 uppercase mb-1">Status</p>
+                    <div className="flex items-center gap-2">
+                      {renderStockBadge(selectedItem)}
+                      {!selectedItem.is_active && (
+                        <span className="px-2 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-600">
+                          Inactive
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
 
-              {/* Type & Category */}
-              <div className="grid grid-cols-2 gap-4">
+                {/* Actions */}
+                <div className="flex gap-3 pt-4 border-t border-slate-100">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    fullWidth
+                    onClick={handleCloseModal}
+                  >
+                    Close
+                  </Button>
+                  <Button
+                    type="button"
+                    fullWidth
+                    icon={<Edit2 size={16} />}
+                    onClick={() => {
+                      const item = selectedItem;
+                      setModalMode('edit');
+                      handleOpenEdit(item);
+                    }}
+                  >
+                    Edit Item
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmit} className="p-6 flex flex-col gap-5">
+                {/* Name */}
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                    Type <span className="text-danger-500">*</span>
+                    Item Name <span className="text-red-500">*</span>
                   </label>
-                  <select
-                    value={formData.type}
-                    onChange={e => handleFieldChange('type', e.target.value as ItemType)}
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500"
-                  >
-                    {TYPE_OPTIONS.map(t => (
-                      <option key={t} value={t}>
-                        {t.charAt(0).toUpperCase() + t.slice(1)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1.5">Category</label>
                   <input
                     type="text"
-                    value={formData.category}
-                    onChange={e => handleFieldChange('category', e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500"
-                    placeholder="e.g., Analgesics, Surgical"
+                    value={formData.name}
+                    onChange={e => handleFieldChange('name', e.target.value)}
+                    className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 ${formErrors.name ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'
+                      }`}
+                    placeholder="e.g., Paracetamol 500mg"
                   />
-                </div>
-              </div>
-
-              {/* Quantity & Unit */}
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                    Quantity <span className="text-danger-500">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={formData.quantity}
-                    onChange={e => handleFieldChange('quantity', Number(e.target.value))}
-                    className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 ${
-                      formErrors.quantity ? 'border-danger-400' : 'border-slate-200 focus:border-primary-500'
-                    }`}
-                    placeholder="0"
-                  />
-                  {formErrors.quantity && (
-                    <p className="text-xs text-danger-500 mt-1">{formErrors.quantity}</p>
+                  {formErrors.name && (
+                    <p className="text-xs text-red-500 mt-1">{formErrors.name}</p>
                   )}
                 </div>
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1.5">Unit</label>
-                  <select
-                    value={formData.unit}
-                    onChange={e => handleFieldChange('unit', e.target.value as Unit)}
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500"
-                  >
-                    {UNIT_OPTIONS.map(u => (
-                      <option key={u} value={u}>{u}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
 
-              {/* Reorder Level & Price */}
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                    Reorder Level
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={formData.reorder_level}
-                    onChange={e => handleFieldChange('reorder_level', Number(e.target.value))}
-                    className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 ${
-                      formErrors.reorder_level ? 'border-danger-400' : 'border-slate-200 focus:border-primary-500'
-                    }`}
-                    placeholder="0"
-                  />
-                  {formErrors.reorder_level && (
-                    <p className="text-xs text-danger-500 mt-1">{formErrors.reorder_level}</p>
-                  )}
+                {/* Type & Category */}
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                      Type <span className="text-red-500">*</span>
+                    </label>
+                    <select
+                      value={formData.type}
+                      onChange={e => handleFieldChange('type', e.target.value as ItemType)}
+                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500"
+                    >
+                      {TYPE_OPTIONS.map(t => (
+                        <option key={t} value={t}>
+                          {t.charAt(0).toUpperCase() + t.slice(1)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1.5">Category</label>
+                    <input
+                      type="text"
+                      value={formData.category}
+                      onChange={e => handleFieldChange('category', e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500"
+                      placeholder="e.g., Analgesics, Surgical"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                    Price per Unit (PKR)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={formData.price_per_unit}
-                    onChange={e => handleFieldChange('price_per_unit', Number(e.target.value))}
-                    className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 ${
-                      formErrors.price_per_unit ? 'border-danger-400' : 'border-slate-200 focus:border-primary-500'
-                    }`}
-                    placeholder="0"
-                  />
-                  {formErrors.price_per_unit && (
-                    <p className="text-xs text-danger-500 mt-1">{formErrors.price_per_unit}</p>
-                  )}
-                </div>
-              </div>
 
-              {/* Batch Number & Expiry Date */}
-              <div className="grid grid-cols-2 gap-4">
+                {/* Quantity & Unit */}
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                      Quantity <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={formData.quantity}
+                      onChange={e => handleFieldChange('quantity', Number(e.target.value))}
+                      className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 ${formErrors.quantity ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'
+                        }`}
+                      placeholder="0"
+                    />
+                    {formErrors.quantity && (
+                      <p className="text-xs text-red-500 mt-1">{formErrors.quantity}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1.5">Unit</label>
+                    <select
+                      value={formData.unit}
+                      onChange={e => handleFieldChange('unit', e.target.value as Unit)}
+                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500"
+                    >
+                      {UNIT_OPTIONS.map(u => (
+                        <option key={u} value={u}>{u}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Reorder Level & Price */}
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                      Reorder Level
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={formData.reorder_level}
+                      onChange={e => handleFieldChange('reorder_level', Number(e.target.value))}
+                      className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 ${formErrors.reorder_level ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'
+                        }`}
+                      placeholder="0"
+                    />
+                    {formErrors.reorder_level && (
+                      <p className="text-xs text-red-500 mt-1">{formErrors.reorder_level}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                      Price per Unit (PKR)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={formData.price_per_unit}
+                      onChange={e => handleFieldChange('price_per_unit', Number(e.target.value))}
+                      className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 ${formErrors.price_per_unit ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'
+                        }`}
+                      placeholder="0"
+                    />
+                    {formErrors.price_per_unit && (
+                      <p className="text-xs text-red-500 mt-1">{formErrors.price_per_unit}</p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Batch Number & Expiry Date */}
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1.5">Batch Number</label>
+                    <input
+                      type="text"
+                      value={formData.batch_number}
+                      onChange={e => handleFieldChange('batch_number', e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500"
+                      placeholder="e.g., BN-2024-001"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1.5">Expiry Date</label>
+                    <input
+                      type="date"
+                      value={formData.expiry_date}
+                      onChange={e => handleFieldChange('expiry_date', e.target.value)}
+                      className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 ${formErrors.expiry_date ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'
+                        }`}
+                    />
+                    {formErrors.expiry_date && (
+                      <p className="text-xs text-red-500 mt-1">{formErrors.expiry_date}</p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Supplier */}
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1.5">Batch Number</label>
+                  <label className="block text-sm font-medium text-slate-700 mb-1.5">Supplier</label>
                   <input
                     type="text"
-                    value={formData.batch_number}
-                    onChange={e => handleFieldChange('batch_number', e.target.value)}
+                    value={formData.supplier}
+                    onChange={e => handleFieldChange('supplier', e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500"
-                    placeholder="e.g., BN-2024-001"
+                    placeholder="e.g., ABC Pharmaceuticals"
                   />
                 </div>
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1.5">Expiry Date</label>
-                  <input
-                    type="date"
-                    value={formData.expiry_date}
-                    onChange={e => handleFieldChange('expiry_date', e.target.value)}
-                    className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 ${
-                      formErrors.expiry_date ? 'border-danger-400' : 'border-slate-200 focus:border-primary-500'
-                    }`}
-                  />
-                  {formErrors.expiry_date && (
-                    <p className="text-xs text-danger-500 mt-1">{formErrors.expiry_date}</p>
-                  )}
+
+                {/* Active toggle */}
+                <div className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => handleFieldChange('is_active', !formData.is_active)}
+                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${formData.is_active ? 'bg-emerald-500' : 'bg-slate-300'
+                      }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.is_active ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                    />
+                  </button>
+                  <div>
+                    <p className="text-sm font-medium text-slate-700">Active</p>
+                    <p className="text-xs text-slate-400">
+                      Inactive items are hidden from active inventory lists
+                    </p>
+                  </div>
                 </div>
-              </div>
 
-              {/* Supplier */}
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">Supplier</label>
-                <input
-                  type="text"
-                  value={formData.supplier}
-                  onChange={e => handleFieldChange('supplier', e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500"
-                  placeholder="e.g., ABC Pharmaceuticals"
-                />
-              </div>
-
-              {/* Active toggle */}
-              <div className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg">
-                <button
-                  type="button"
-                  onClick={() => handleFieldChange('is_active', !formData.is_active)}
-                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                    formData.is_active ? 'bg-secondary-500' : 'bg-slate-300'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                      formData.is_active ? 'translate-x-6' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
-                <div>
-                  <p className="text-sm font-medium text-slate-700">Active</p>
-                  <p className="text-xs text-slate-400">
-                    Inactive items are hidden from active inventory lists
-                  </p>
+                {/* Submit */}
+                <div className="flex gap-3 pt-4 border-t border-slate-100">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    fullWidth
+                    onClick={handleCloseModal}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    fullWidth
+                    loading={formLoading}
+                    icon={formLoading ? undefined : (modalMode === 'create' ? <Plus size={16} /> : <PackageCheck size={16} />)}
+                    className="bg-gradient-to-r from-primary-600 to-primary-700"
+                  >
+                    {modalMode === 'create' ? 'Add Item' : 'Save Changes'}
+                  </Button>
                 </div>
-              </div>
-
-              {/* Submit */}
-              <div className="flex gap-3 pt-4">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  fullWidth
-                  onClick={handleCloseModal}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="submit"
-                  fullWidth
-                  loading={formLoading}
-                  icon={formLoading ? undefined : (modalMode === 'create' ? <Plus size={16} /> : <PackageCheck size={16} />)}
-                >
-                  {modalMode === 'create' ? 'Add Item' : 'Save Changes'}
-                </Button>
-              </div>
-            </form>
+              </form>
+            )}
           </div>
         </div>
       )}
@@ -1088,8 +1165,8 @@ export default function InventoryPage() {
           <div className="relative bg-white rounded-xl shadow-xl w-full max-w-md">
             <div className="p-6">
               <div className="flex items-start gap-4">
-                <div className="w-12 h-12 rounded-full bg-danger-100 flex items-center justify-center shrink-0">
-                  <AlertTriangle size={24} className="text-danger-600" />
+                <div className="w-12 h-12 rounded-full bg-red-100 flex items-center justify-center shrink-0">
+                  <AlertTriangle size={24} className="text-red-600" />
                 </div>
                 <div className="flex-1">
                   <h3 className="text-lg font-semibold text-slate-800 mb-1">Delete Inventory Item</h3>

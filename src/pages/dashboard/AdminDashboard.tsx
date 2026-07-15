@@ -16,10 +16,11 @@ import {
   Pill,
   CheckCircle,
 } from 'lucide-react';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import Card from '../../components/Card';
 import { supabase } from '../../services/supabase';
 import { useAuth } from '../../hooks/useAuth';
-import { getDashboardStats, getStaff, getTodayAppointments, getPrescriptions } from '../../services/hospitalService';
+import { getDashboardStats, getStaff, getTodayAppointments, getAppointments } from '../../services/hospitalService';
 import type { DashboardStats, Appointment } from '../../types';
 
 interface StaffMember {
@@ -75,6 +76,7 @@ export default function AdminDashboard() {
   const [recentStaff, setRecentStaff] = useState<StaffMember[]>([]);
   const [todayAppointmentsData, setTodayAppointmentsData] = useState<Appointment[]>([]);
   const [recentPrescriptions, setRecentPrescriptions] = useState<RecentPrescription[]>([]);
+  const [appointmentsForChart, setAppointmentsForChart] = useState<Appointment[]>([]);
   const [prescriptionStats, setPrescriptionStats] = useState<PrescriptionStats>({
     total: 0,
     pending: 0,
@@ -88,31 +90,64 @@ export default function AdminDashboard() {
     const fetchData = async () => {
       try {
         setLoading(true);
-        const [statsData, staffData, appointmentsData, prescriptionsData] = await Promise.all([
-          getDashboardStats(),
-          getStaff(),
-          getTodayAppointments(5),
-          getPrescriptions(),
-        ]);
 
+        const today = new Date().toISOString().split('T')[0];
+
+        // Fetch dashboard stats
+        const statsData = await getDashboardStats();
         setStats(statsData);
+
+        // Fetch staff
+        const staffData = await getStaff();
         setRecentStaff((staffData || []).slice(0, 5));
+
+        // Fetch today's appointments
+        const appointmentsData = await getTodayAppointments(5);
         setTodayAppointmentsData(appointmentsData || []);
 
-        // Calculate prescription stats
+        // Fetch all appointments for today for the chart
+        const allAppointmentsData = await getAppointments({ date: today });
+        setAppointmentsForChart(allAppointmentsData || []);
+
+        // ========== FIX: Fetch prescriptions with proper relations ==========
+        // Directly fetch prescriptions with patient and doctor data
+        const { data: prescriptionsData, error: prescriptionsError } = await supabase
+          .from('prescriptions')
+          .select(`
+            id,
+            is_dispensed,
+            notes,
+            created_at,
+            dispensed_at,
+            medications,
+            diagnosis,
+            patient_id,
+            doctor_id
+          `)
+          .order('created_at', { ascending: false });
+
+        if (prescriptionsError) {
+          console.error('Error fetching prescriptions:', prescriptionsError);
+          throw prescriptionsError;
+        }
+
         const rxData = prescriptionsData || [];
-        const today = new Date().toISOString().split('T')[0];
+
+        // Calculate prescription stats
+        const todayStr = new Date().toISOString().split('T')[0];
         let pending = 0;
         let dispensed = 0;
         let todayCount = 0;
 
         rxData.forEach((p: any) => {
-          if (p.is_dispensed) {
+          // Check is_dispensed field - handle both boolean and null/undefined
+          const isDispensed = p.is_dispensed === true;
+          if (isDispensed) {
             dispensed++;
           } else {
             pending++;
           }
-          if (p.created_at?.startsWith(today)) {
+          if (p.created_at?.startsWith(todayStr)) {
             todayCount++;
           }
         });
@@ -124,10 +159,10 @@ export default function AdminDashboard() {
           today: todayCount,
         });
 
-        // Get recent prescriptions with patient and doctor info
+        // Get recent prescriptions (limit to 5)
         const recentRx = rxData.slice(0, 5);
 
-        // Fetch patient names
+        // Fetch patient names for recent prescriptions
         const patientIds = recentRx.map((p: any) => p.patient_id).filter(Boolean);
         let patientsMap = new Map();
         if (patientIds.length > 0) {
@@ -141,10 +176,11 @@ export default function AdminDashboard() {
           }
         }
 
-        // Fetch doctor names
+        // Fetch doctor names with profiles
         const doctorIds = recentRx.map((p: any) => p.doctor_id).filter(Boolean);
         let doctorsMap = new Map();
         if (doctorIds.length > 0) {
+          // First get doctors with their profile_id
           const { data: doctors, error: doctorsError } = await supabase
             .from('doctors')
             .select('id, profile_id, specialization')
@@ -153,6 +189,7 @@ export default function AdminDashboard() {
           if (!doctorsError && doctors) {
             const profileIds = doctors.map((d: any) => d.profile_id).filter(Boolean);
             let profilesMap = new Map();
+
             if (profileIds.length > 0) {
               const { data: profiles, error: profilesError } = await supabase
                 .from('profiles')
@@ -163,6 +200,7 @@ export default function AdminDashboard() {
                 profiles.forEach((p: any) => profilesMap.set(p.id, p));
               }
             }
+
             doctors.forEach((d: any) => {
               doctorsMap.set(d.id, {
                 ...d,
@@ -172,15 +210,19 @@ export default function AdminDashboard() {
           }
         }
 
+        // Transform prescriptions with patient and doctor data
         const transformedRx: RecentPrescription[] = recentRx.map((p: any) => ({
           ...p,
           patient: patientsMap.get(p.patient_id) || null,
           doctor: doctorsMap.get(p.doctor_id) || null,
           medications: p.medications || [],
+          diagnosis: p.diagnosis || 'No diagnosis'
         }));
 
         setRecentPrescriptions(transformedRx);
+
       } catch (err) {
+        console.error('Error fetching dashboard data:', err);
         setError(err instanceof Error ? err.message : 'Failed to load dashboard data');
       } finally {
         setLoading(false);
@@ -189,6 +231,12 @@ export default function AdminDashboard() {
 
     fetchData();
   }, []);
+
+  // Prepare chart data
+  const statusChart = ['scheduled', 'confirmed', 'completed', 'cancelled'].map(s => ({
+    name: s.charAt(0).toUpperCase() + s.slice(1),
+    count: appointmentsForChart.filter(a => a.status === s).length,
+  }));
 
   if (loading) {
     return (
@@ -360,9 +408,9 @@ export default function AdminDashboard() {
         </div>
       ) : null}
 
-      {/* Content Grid */}
+      {/* Content Grid with Graph */}
       <div className="grid lg:grid-cols-3 gap-6">
-        {/* Recent Staff */}
+        {/* Recent Staff - 2 columns */}
         <div className="lg:col-span-2">
           <Card padding="none">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
@@ -421,9 +469,8 @@ export default function AdminDashboard() {
           </Card>
         </div>
 
-        {/* Right Column */}
+        {/* Right Column - Today's Appointments */}
         <div className="flex flex-col gap-5">
-          {/* Today's Appointments */}
           <Card>
             <h2 className="font-semibold text-slate-800 mb-4 flex items-center gap-2">
               <Clock size={18} className="text-slate-500" />
@@ -456,45 +503,87 @@ export default function AdminDashboard() {
               View all appointments
             </Link>
           </Card>
-
-          {/* Recent Prescriptions */}
-          <Card>
-            <h2 className="font-semibold text-slate-800 mb-4 flex items-center gap-2">
-              <FileText size={18} className="text-primary-500" />
-              Recent Prescriptions
-            </h2>
-            {recentPrescriptions.length === 0 ? (
-              <p className="text-slate-500 text-sm">No prescriptions yet</p>
-            ) : (
-              <div className="flex flex-col gap-3">
-                {recentPrescriptions.map((rx) => (
-                  <div key={rx.id} className="flex items-center justify-between p-3 bg-slate-50 rounded-lg">
-                    <div>
-                      <p className="text-sm font-medium text-slate-800">{rx.patient?.full_name || 'Unknown'}</p>
-                      <p className="text-xs text-slate-500">{rx.doctor?.full_name || 'Doctor'}</p>
-                      <p className="text-xs text-slate-400 truncate max-w-[120px]">{rx.diagnosis || 'No diagnosis'}</p>
-                    </div>
-                    <div className="text-right">
-                      <span className={`text-xs px-2 py-0.5 rounded ${rx.is_dispensed ? 'bg-secondary-100 text-secondary-700' : 'bg-amber-100 text-amber-700'}`}>
-                        {rx.is_dispensed ? 'Dispensed' : 'Pending'}
-                      </span>
-                      <p className="text-xs text-slate-400 mt-1">
-                        {rx.medications?.length || 0} items
-                      </p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-            <Link
-              to="/dashboard/prescriptions"
-              className="mt-4 block text-center text-sm text-primary-600 font-medium hover:text-primary-700"
-            >
-              View all prescriptions
-            </Link>
-          </Card>
         </div>
       </div>
+
+      {/* Graph Section - Full Width */}
+      <div className="grid grid-cols-1 gap-6">
+        <Card>
+          <h2 className="text-base font-semibold text-slate-800 mb-4">Today's Appointments by Status</h2>
+          <div className="w-full h-[200px]">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={statusChart} margin={{ left: -20 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                <XAxis
+                  dataKey="name"
+                  tick={{ fontSize: 12, fill: '#64748b' }}
+                />
+                <YAxis
+                  tick={{ fontSize: 12, fill: '#64748b' }}
+                  allowDecimals={false}
+                />
+                <Tooltip
+                  contentStyle={{
+                    background: '#ffffff',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '8px',
+                    fontSize: 12
+                  }}
+                />
+                <Bar dataKey="count" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </Card>
+      </div>
+
+      {/* Recent Prescriptions - Full Width */}
+      <Card>
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="font-semibold text-slate-800 flex items-center gap-2">
+            <FileText size={18} className="text-primary-500" />
+            Recent Prescriptions
+          </h2>
+          <Link
+            to="/dashboard/prescriptions"
+            className="text-sm text-primary-600 font-medium hover:text-primary-700"
+          >
+            View all prescriptions
+          </Link>
+        </div>
+        {recentPrescriptions.length === 0 ? (
+          <div className="text-center py-8">
+            <Pill size={32} className="mx-auto text-slate-300 mb-2" />
+            <p className="text-slate-500 text-sm">No prescriptions yet</p>
+            <Link
+              to="/dashboard/prescriptions"
+              className="text-xs text-primary-600 hover:text-primary-700 font-medium mt-2 inline-block"
+            >
+              Create your first prescription
+            </Link>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {recentPrescriptions.map((rx) => (
+              <div key={rx.id} className="flex items-center justify-between p-3 bg-slate-50 rounded-lg">
+                <div>
+                  <p className="text-sm font-medium text-slate-800">{rx.patient?.full_name || 'Unknown Patient'}</p>
+                  <p className="text-xs text-slate-500">{rx.doctor?.full_name || 'Unknown Doctor'}</p>
+                  <p className="text-xs text-slate-400 truncate max-w-[120px]">{rx.diagnosis || 'No diagnosis'}</p>
+                </div>
+                <div className="text-right">
+                  <span className={`text-xs px-2 py-0.5 rounded ${rx.is_dispensed === true ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'}`}>
+                    {rx.is_dispensed === true ? 'Dispensed' : 'Pending'}
+                  </span>
+                  <p className="text-xs text-slate-400 mt-1">
+                    {rx.medications?.length || 0} items
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
 
       {/* Quick Actions */}
       <Card>

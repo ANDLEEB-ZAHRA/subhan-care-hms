@@ -17,6 +17,10 @@ import {
   Calendar,
   ClipboardList,
   AlertCircle,
+  Edit2,
+  Activity,
+  TrendingUp,
+  CalendarDays,
 } from 'lucide-react';
 import { supabase } from '../../services/supabase';
 import { createNotification } from '../../services/hospitalService';
@@ -154,9 +158,11 @@ export default function PrescriptionsPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 
-  // View modal state
+  // View/Edit modal state
   const [viewing, setViewing] = useState<Prescription | null>(null);
+  const [editing, setEditing] = useState<Prescription | null>(null);
   const [dispensing, setDispensing] = useState(false);
+  const [editLoading, setEditLoading] = useState(false);
 
   // Create modal state
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -176,6 +182,7 @@ export default function PrescriptionsPage() {
   const canCreate = isDoctor || isAdmin;
   const canDispense = isPharmacist || isAdmin;
   const canDelete = isDoctor || isAdmin;
+  const canEdit = isDoctor || isAdmin;
 
   // -------------------------------------------------------------------------
   // Data fetching
@@ -362,6 +369,96 @@ export default function PrescriptionsPage() {
     setFormErrors({});
   };
 
+  // -------------------------------------------------------------------------
+  // Edit handlers
+  // -------------------------------------------------------------------------
+
+  const handleOpenEdit = (rx: Prescription) => {
+    setEditing(rx);
+    setSelectedPatientId(rx.patient?.id || '');
+    setDiagnosis(rx.diagnosis || '');
+
+    // Convert medications to rows
+    const meds = rx.medications || [];
+    if (meds.length === 0) {
+      setMedicationRows([makeMedicationRow()]);
+    } else {
+      setMedicationRows(meds.map((m: any) => ({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+        name: m.name || '',
+        dosage: m.dosage || '',
+        frequency: m.frequency || 'once daily',
+        duration: m.duration || '',
+        instructions: m.instructions || '',
+      })));
+    }
+    setNotes(rx.notes || '');
+    setFormErrors({});
+    setShowCreateModal(true);
+  };
+
+  const handleUpdatePrescription = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!validateCreateForm()) return;
+    if (!profile) {
+      addToast('error', 'User profile not found');
+      return;
+    }
+    if (!editing) return;
+
+    try {
+      setEditLoading(true);
+
+      // Prepare medications
+      const medicationsArray = medicationRows
+        .filter(r => r.name.trim())
+        .map(r => ({
+          name: r.name.trim(),
+          dosage: r.dosage.trim(),
+          frequency: r.frequency,
+          duration: r.duration.trim(),
+          instructions: r.instructions.trim() || '',
+        }));
+
+      if (medicationsArray.length === 0) {
+        addToast('error', 'Please add at least one medication with a name');
+        setEditLoading(false);
+        return;
+      }
+
+      // Update data
+      const updateData = {
+        patient_id: selectedPatientId,
+        diagnosis: diagnosis.trim(),
+        medications: medicationsArray,
+        notes: notes.trim() || null,
+        updated_at: new Date().toISOString(),
+      };
+
+      const { error } = await supabase
+        .from('prescriptions')
+        .update(updateData)
+        .eq('id', editing.id);
+
+      if (error) {
+        console.error('Supabase error:', error);
+        addToast('error', `Failed to update prescription: ${error.message}`);
+        setEditLoading(false);
+        return;
+      }
+
+      addToast('success', 'Prescription updated successfully!');
+      handleCloseCreate();
+      setEditing(null);
+      fetchPrescriptions();
+    } catch (err) {
+      console.error('Error updating prescription:', err);
+      addToast('error', err instanceof Error ? err.message : 'Failed to update prescription');
+    } finally {
+      setEditLoading(false);
+    }
+  };
+
   const handleAddMedicationRow = () => {
     setMedicationRows(prev => [...prev, makeMedicationRow()]);
   };
@@ -420,8 +517,6 @@ export default function PrescriptionsPage() {
       let doctorId = null;
 
       if (isAdmin) {
-        // Admin can select a doctor from a dropdown or use their own ID
-        // For now, we'll use the first available doctor
         const { data: doctorsData, error: doctorsError } = await supabase
           .from('doctors')
           .select('id')
@@ -479,7 +574,6 @@ export default function PrescriptionsPage() {
         return;
       }
 
-      // Prepare data
       const prescriptionData = {
         patient_id: selectedPatientId,
         doctor_id: doctorId,
@@ -492,9 +586,6 @@ export default function PrescriptionsPage() {
         updated_at: new Date().toISOString(),
       };
 
-      console.log('Creating prescription:', prescriptionData);
-
-      // Insert into database
       const { data, error } = await supabase
         .from('prescriptions')
         .insert([prescriptionData])
@@ -506,8 +597,6 @@ export default function PrescriptionsPage() {
         setCreating(false);
         return;
       }
-
-      console.log('Prescription created:', data);
 
       addToast('success', 'Prescription created successfully!');
       handleCloseCreate();
@@ -591,14 +680,14 @@ export default function PrescriptionsPage() {
   const renderStatusBadge = (status: PrescriptionStatus) => {
     if (status === 'pending') {
       return (
-        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-700">
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-700 border border-amber-200">
           <Clock size={12} />
           Pending
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-green-100 text-green-700">
+      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-green-100 text-green-700 border border-green-200">
         <CheckCircle size={12} />
         Dispensed
       </span>
@@ -611,40 +700,6 @@ export default function PrescriptionsPage() {
       {count} {count === 1 ? 'item' : 'items'}
     </span>
   );
-
-  // -------------------------------------------------------------------------
-  // Summary card component
-  // -------------------------------------------------------------------------
-
-  const SummaryCard = ({
-    icon,
-    label,
-    value,
-    color,
-    bgColor,
-  }: {
-    icon: React.ReactNode;
-    label: string;
-    value: number;
-    color: string;
-    bgColor: string;
-  }) => (
-    <Card className="relative overflow-hidden">
-      <div className="flex items-center gap-4">
-        <div className={`w-12 h-12 rounded-xl ${bgColor} flex items-center justify-center`}>
-          {icon}
-        </div>
-        <div>
-          <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">{label}</p>
-          <p className={`text-2xl font-bold ${color}`}>{value}</p>
-        </div>
-      </div>
-    </Card>
-  );
-
-  // -------------------------------------------------------------------------
-  // Render
-  // -------------------------------------------------------------------------
 
   return (
     <div className="flex flex-col gap-6">
@@ -668,36 +723,59 @@ export default function PrescriptionsPage() {
         )}
       </div>
 
-      {/* Summary Cards */}
+      {/* Summary Cards - Professional Color Coding */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <SummaryCard
-          icon={<FileText size={24} className="text-primary-600" />}
-          label="Total Prescriptions"
-          value={summary.total}
-          color="text-primary-700"
-          bgColor="bg-primary-100"
-        />
-        <SummaryCard
-          icon={<Clock size={24} className="text-amber-600" />}
-          label="Pending"
-          value={summary.pending}
-          color="text-amber-700"
-          bgColor="bg-amber-100"
-        />
-        <SummaryCard
-          icon={<CheckCircle size={24} className="text-green-600" />}
-          label="Dispensed"
-          value={summary.dispensed}
-          color="text-green-700"
-          bgColor="bg-green-100"
-        />
-        <SummaryCard
-          icon={<Calendar size={24} className="text-secondary-600" />}
-          label="Today's"
-          value={summary.today}
-          color="text-secondary-700"
-          bgColor="bg-secondary-100"
-        />
+        {/* Total Prescriptions - Primary */}
+        <Card className="bg-gradient-to-br from-primary-50 to-primary-100 border-primary-200 hover:shadow-lg transition-shadow">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-xl bg-primary-500/20 flex items-center justify-center">
+              <FileText size={24} className="text-primary-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold text-slate-800">{summary.total}</p>
+              <p className="text-xs text-slate-500 uppercase tracking-wider">Total Prescriptions</p>
+            </div>
+          </div>
+        </Card>
+
+        {/* Pending - Amber/Warning */}
+        <Card className="bg-gradient-to-br from-amber-50 to-amber-100 border-amber-200 hover:shadow-lg transition-shadow">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-xl bg-amber-500/20 flex items-center justify-center">
+              <Clock size={24} className="text-amber-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold text-slate-800">{summary.pending}</p>
+              <p className="text-xs text-slate-500 uppercase tracking-wider">Pending</p>
+            </div>
+          </div>
+        </Card>
+
+        {/* Dispensed - Green/Success */}
+        <Card className="bg-gradient-to-br from-green-50 to-green-100 border-green-200 hover:shadow-lg transition-shadow">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-xl bg-green-500/20 flex items-center justify-center">
+              <CheckCircle size={24} className="text-green-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold text-slate-800">{summary.dispensed}</p>
+              <p className="text-xs text-slate-500 uppercase tracking-wider">Dispensed</p>
+            </div>
+          </div>
+        </Card>
+
+        {/* Today's - Secondary/Blue */}
+        <Card className="bg-gradient-to-br from-secondary-50 to-secondary-100 border-secondary-200 hover:shadow-lg transition-shadow">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-xl bg-secondary-500/20 flex items-center justify-center">
+              <CalendarDays size={24} className="text-secondary-600" />
+            </div>
+            <div>
+              <p className="text-2xl font-bold text-slate-800">{summary.today}</p>
+              <p className="text-xs text-slate-500 uppercase tracking-wider">Today's</p>
+            </div>
+          </div>
+        </Card>
       </div>
 
       {/* Filters */}
@@ -739,7 +817,7 @@ export default function PrescriptionsPage() {
       </Card>
 
       {/* Prescriptions Table */}
-      <Card padding="none">
+      <Card padding="none" className="overflow-hidden">
         {loading ? (
           <div className="flex items-center justify-center py-16">
             <Loader2 size={32} className="text-primary-600 animate-spin" />
@@ -763,33 +841,33 @@ export default function PrescriptionsPage() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full">
+            <table className="w-full min-w-[900px]">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-100">
-                  <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">ID</th>
-                  <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">Patient</th>
-                  <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">Doctor</th>
-                  <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">Diagnosis</th>
-                  <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">Medications</th>
-                  <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">Status</th>
-                  <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">Created</th>
-                  <th className="text-right text-xs font-semibold text-slate-500 uppercase tracking-wider px-5 py-3">Actions</th>
+                <tr className="bg-gradient-to-r from-slate-50 to-slate-100 border-b-2 border-slate-200">
+                  <th className="text-left text-xs font-semibold text-slate-600 uppercase tracking-wider px-4 py-3.5 whitespace-nowrap">ID</th>
+                  <th className="text-left text-xs font-semibold text-slate-600 uppercase tracking-wider px-4 py-3.5 whitespace-nowrap">Patient</th>
+                  <th className="text-left text-xs font-semibold text-slate-600 uppercase tracking-wider px-4 py-3.5 whitespace-nowrap">Doctor</th>
+                  <th className="text-left text-xs font-semibold text-slate-600 uppercase tracking-wider px-4 py-3.5 whitespace-nowrap">Diagnosis</th>
+                  <th className="text-left text-xs font-semibold text-slate-600 uppercase tracking-wider px-4 py-3.5 whitespace-nowrap">Medications</th>
+                  <th className="text-left text-xs font-semibold text-slate-600 uppercase tracking-wider px-4 py-3.5 whitespace-nowrap">Status</th>
+                  <th className="text-left text-xs font-semibold text-slate-600 uppercase tracking-wider px-4 py-3.5 whitespace-nowrap">Created</th>
+                  <th className="text-center text-xs font-semibold text-slate-600 uppercase tracking-wider px-4 py-3.5 whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredPrescriptions.map(rx => {
+                {filteredPrescriptions.map((rx, index) => {
                   const medCount = Array.isArray(rx.medications) ? rx.medications.length : 0;
                   return (
-                    <tr key={rx.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="px-5 py-4">
-                        <span className="text-xs font-mono text-slate-500">
+                    <tr key={rx.id} className={`hover:bg-slate-50 transition-colors ${index % 2 === 0 ? 'bg-white' : 'bg-slate-50/50'}`}>
+                      <td className="px-4 py-3.5">
+                        <span className="text-xs font-mono text-slate-500 bg-slate-100 px-2 py-1 rounded">
                           #{rx.id.slice(0, 8)}
                         </span>
                       </td>
-                      <td className="px-5 py-4">
+                      <td className="px-4 py-3.5">
                         <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-lg flex items-center justify-center bg-primary-100 text-primary-700">
-                            <User size={16} />
+                          <div className="w-8 h-8 rounded-full flex items-center justify-center bg-primary-100 text-primary-700 text-xs font-bold">
+                            {rx.patient?.full_name?.[0]?.toUpperCase() || 'U'}
                           </div>
                           <div>
                             <p className="text-sm font-medium text-slate-800">
@@ -801,10 +879,10 @@ export default function PrescriptionsPage() {
                           </div>
                         </div>
                       </td>
-                      <td className="px-5 py-4">
-                        <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-lg flex items-center justify-center bg-secondary-100 text-secondary-700">
-                            <Stethoscope size={16} />
+                      <td className="px-4 py-3.5">
+                        <div className="flex items-center gap-2">
+                          <div className="w-8 h-8 rounded-full flex items-center justify-center bg-secondary-100 text-secondary-700 text-xs font-bold">
+                            {rx.doctor?.profile?.full_name?.[0]?.toUpperCase() || 'D'}
                           </div>
                           <div>
                             <p className="text-sm font-medium text-slate-800">
@@ -816,47 +894,56 @@ export default function PrescriptionsPage() {
                           </div>
                         </div>
                       </td>
-                      <td className="px-5 py-4">
+                      <td className="px-4 py-3.5">
                         <span className="text-sm text-slate-600 max-w-[150px] truncate block">
                           {rx.diagnosis || 'No diagnosis'}
                         </span>
                       </td>
-                      <td className="px-5 py-4">
+                      <td className="px-4 py-3.5">
                         {renderMedicationCount(medCount)}
                       </td>
-                      <td className="px-5 py-4">
+                      <td className="px-4 py-3.5">
                         {renderStatusBadge(dbStatusToUi(rx.is_dispensed))}
                       </td>
-                      <td className="px-5 py-4">
+                      <td className="px-4 py-3.5">
                         <span className="text-sm text-slate-600">
                           {formatDate(rx.created_at)}
                         </span>
                       </td>
-                      <td className="px-5 py-4">
-                        <div className="flex items-center justify-end gap-1">
+                      <td className="px-4 py-3.5">
+                        <div className="flex items-center justify-center gap-1">
                           <button
                             onClick={() => setViewing(rx)}
-                            className="p-2 text-slate-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
+                            className="p-1.5 text-slate-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
                             title="View details"
                           >
-                            <Eye size={16} />
+                            <Eye size={15} />
                           </button>
+                          {canEdit && (
+                            <button
+                              onClick={() => handleOpenEdit(rx)}
+                              className="p-1.5 text-slate-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
+                              title="Edit"
+                            >
+                              <Edit2 size={15} />
+                            </button>
+                          )}
                           {canDispense && dbStatusToUi(rx.is_dispensed) === 'pending' && (
                             <button
                               onClick={() => handleDispense(rx)}
-                              className="p-2 text-slate-400 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors"
+                              className="p-1.5 text-slate-400 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors"
                               title="Dispense"
                             >
-                              <CheckCircle size={16} />
+                              <CheckCircle size={15} />
                             </button>
                           )}
                           {canDelete && (
                             <button
                               onClick={() => handleDelete(rx)}
-                              className="p-2 text-slate-400 hover:text-danger-600 hover:bg-danger-50 rounded-lg transition-colors"
+                              className="p-1.5 text-slate-400 hover:text-danger-600 hover:bg-danger-50 rounded-lg transition-colors"
                               title="Delete"
                             >
-                              <Trash2 size={16} />
+                              <Trash2 size={15} />
                             </button>
                           )}
                         </div>
@@ -870,7 +957,7 @@ export default function PrescriptionsPage() {
         )}
       </Card>
 
-      {/* View Details Modal - Same as before */}
+      {/* View Details Modal */}
       {viewing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={() => setViewing(null)} />
@@ -890,8 +977,8 @@ export default function PrescriptionsPage() {
 
             <div className="p-6 flex flex-col gap-5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="p-3 bg-slate-50 rounded-lg">
-                  <p className="text-xs font-medium text-slate-500 uppercase tracking-wider mb-1">Patient</p>
+                <div className="p-3 bg-gradient-to-br from-primary-50 to-primary-100/50 rounded-lg border border-primary-200/50">
+                  <p className="text-xs font-medium text-primary-600 uppercase tracking-wider mb-1">Patient</p>
                   <p className="text-sm font-semibold text-slate-800">
                     {viewing.patient?.full_name ?? 'Unknown'}
                   </p>
@@ -899,8 +986,8 @@ export default function PrescriptionsPage() {
                     <p className="text-xs text-slate-500">MRN: {viewing.patient.mrn}</p>
                   )}
                 </div>
-                <div className="p-3 bg-slate-50 rounded-lg">
-                  <p className="text-xs font-medium text-slate-500 uppercase tracking-wider mb-1">Doctor</p>
+                <div className="p-3 bg-gradient-to-br from-secondary-50 to-secondary-100/50 rounded-lg border border-secondary-200/50">
+                  <p className="text-xs font-medium text-secondary-600 uppercase tracking-wider mb-1">Doctor</p>
                   <p className="text-sm font-semibold text-slate-800">
                     {viewing.doctor?.profile?.full_name ?? 'Unknown'}
                   </p>
@@ -908,17 +995,17 @@ export default function PrescriptionsPage() {
                     <p className="text-xs text-slate-500">{viewing.doctor.specialization}</p>
                   )}
                 </div>
-                <div className="p-3 bg-slate-50 rounded-lg">
+                <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
                   <p className="text-xs font-medium text-slate-500 uppercase tracking-wider mb-1">Created</p>
                   <p className="text-sm font-semibold text-slate-800">
                     {formatDateTime(viewing.created_at)}
                   </p>
                 </div>
-                <div className="p-3 bg-slate-50 rounded-lg">
+                <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
                   <p className="text-xs font-medium text-slate-500 uppercase tracking-wider mb-1">Status</p>
                   <div className="mt-1">{renderStatusBadge(dbStatusToUi(viewing.is_dispensed))}</div>
                 </div>
-                <div className="sm:col-span-2 p-3 bg-slate-50 rounded-lg">
+                <div className="sm:col-span-2 p-3 bg-slate-50 rounded-lg border border-slate-200">
                   <p className="text-xs font-medium text-slate-500 uppercase tracking-wider mb-1">Diagnosis</p>
                   <p className="text-sm font-semibold text-slate-800">{viewing.diagnosis || 'No diagnosis'}</p>
                 </div>
@@ -945,7 +1032,7 @@ export default function PrescriptionsPage() {
                 {Array.isArray(viewing.medications) && viewing.medications.length > 0 ? (
                   <div className="flex flex-col gap-3">
                     {viewing.medications.map((med, idx) => (
-                      <div key={idx} className="p-4 border border-slate-200 rounded-lg">
+                      <div key={idx} className="p-4 border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors">
                         <div className="flex items-start justify-between gap-3 mb-2">
                           <p className="text-sm font-semibold text-slate-800">
                             {idx + 1}. {med.name || 'Unnamed medication'}
@@ -1001,6 +1088,21 @@ export default function PrescriptionsPage() {
                 >
                   Close
                 </Button>
+                {canEdit && (
+                  <Button
+                    type="button"
+                    fullWidth
+                    variant="outline"
+                    icon={<Edit2 size={16} />}
+                    onClick={() => {
+                      const rx = viewing;
+                      setViewing(null);
+                      handleOpenEdit(rx);
+                    }}
+                  >
+                    Edit
+                  </Button>
+                )}
                 {canDispense && dbStatusToUi(viewing.is_dispensed) === 'pending' && (
                   <Button
                     type="button"
@@ -1028,15 +1130,24 @@ export default function PrescriptionsPage() {
         </div>
       )}
 
-      {/* Create Prescription Modal */}
+      {/* Create/Edit Prescription Modal */}
       {showCreateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={handleCloseCreate} />
           <div className="relative bg-white rounded-xl shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto">
             <div className="sticky top-0 bg-white px-6 py-4 border-b border-slate-100 flex items-center justify-between z-10">
               <h2 className="text-lg font-semibold text-slate-800 flex items-center gap-2">
-                <Plus size={20} className="text-primary-600" />
-                New Prescription
+                {editing ? (
+                  <>
+                    <Edit2 size={20} className="text-primary-600" />
+                    Edit Prescription
+                  </>
+                ) : (
+                  <>
+                    <Plus size={20} className="text-primary-600" />
+                    New Prescription
+                  </>
+                )}
               </h2>
               <button
                 onClick={handleCloseCreate}
@@ -1046,66 +1157,88 @@ export default function PrescriptionsPage() {
               </button>
             </div>
 
-            <form onSubmit={handleCreatePrescription} className="p-6 flex flex-col gap-5">
+            <form onSubmit={editing ? handleUpdatePrescription : handleCreatePrescription} className="p-6 flex flex-col gap-5">
+              {/* Form Header */}
+              <div className="flex items-center gap-3 pb-4 border-b border-slate-200">
+                <div className="p-2 bg-primary-100 rounded-lg">
+                  <Pill size={20} className="text-primary-600" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-semibold text-slate-800">
+                    {editing ? 'Edit Prescription Information' : 'Create New Prescription'}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {editing ? 'Update the prescription details below' : 'Fill in the details to create a new prescription'}
+                  </p>
+                </div>
+              </div>
+
               {/* Patient selection */}
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                  Patient <span className="text-danger-500">*</span>
+                  Patient <span className="text-red-500">*</span>
                 </label>
-                <select
-                  value={selectedPatientId}
-                  onChange={e => {
-                    setSelectedPatientId(e.target.value);
-                    if (formErrors.patient) {
-                      setFormErrors(prev => ({ ...prev, patient: '' }));
-                    }
-                  }}
-                  className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 ${formErrors.patient ? 'border-danger-400' : 'border-slate-200 focus:border-primary-500'
-                    }`}
-                  disabled={patientsLoading}
-                >
-                  <option value="">
-                    {patientsLoading ? 'Loading patients...' : 'Select a patient'}
-                  </option>
-                  {patients.map(p => (
-                    <option key={p.id} value={p.id}>
-                      {p.full_name ?? 'Unknown'}{p.mrn ? ` (MRN: ${p.mrn})` : ''}
+                <div className="relative">
+                  <User size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <select
+                    value={selectedPatientId}
+                    onChange={e => {
+                      setSelectedPatientId(e.target.value);
+                      if (formErrors.patient) {
+                        setFormErrors(prev => ({ ...prev, patient: '' }));
+                      }
+                    }}
+                    className={`w-full pl-10 pr-4 py-2.5 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 transition-all ${formErrors.patient ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'
+                      }`}
+                    disabled={patientsLoading || !!editing}
+                  >
+                    <option value="">
+                      {patientsLoading ? 'Loading patients...' : 'Select a patient'}
                     </option>
-                  ))}
-                </select>
+                    {patients.map(p => (
+                      <option key={p.id} value={p.id}>
+                        {p.full_name ?? 'Unknown'}{p.mrn ? ` (MRN: ${p.mrn})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 {formErrors.patient && (
-                  <p className="text-xs text-danger-500 mt-1">{formErrors.patient}</p>
+                  <p className="text-xs text-red-500 mt-1">{formErrors.patient}</p>
                 )}
               </div>
 
               {/* Diagnosis */}
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                  Diagnosis <span className="text-danger-500">*</span>
+                  Diagnosis <span className="text-red-500">*</span>
                 </label>
-                <input
-                  type="text"
-                  placeholder="Enter diagnosis..."
-                  value={diagnosis}
-                  onChange={e => {
-                    setDiagnosis(e.target.value);
-                    if (formErrors.diagnosis) {
-                      setFormErrors(prev => ({ ...prev, diagnosis: '' }));
-                    }
-                  }}
-                  className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 ${formErrors.diagnosis ? 'border-danger-400' : 'border-slate-200 focus:border-primary-500'
-                    }`}
-                />
+                <div className="relative">
+                  <Stethoscope size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Enter diagnosis..."
+                    value={diagnosis}
+                    onChange={e => {
+                      setDiagnosis(e.target.value);
+                      if (formErrors.diagnosis) {
+                        setFormErrors(prev => ({ ...prev, diagnosis: '' }));
+                      }
+                    }}
+                    className={`w-full pl-10 pr-4 py-2.5 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 transition-all ${formErrors.diagnosis ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'
+                      }`}
+                  />
+                </div>
                 {formErrors.diagnosis && (
-                  <p className="text-xs text-danger-500 mt-1">{formErrors.diagnosis}</p>
+                  <p className="text-xs text-red-500 mt-1">{formErrors.diagnosis}</p>
                 )}
               </div>
 
               {/* Medications section */}
               <div>
                 <div className="flex items-center justify-between mb-3">
-                  <label className="text-sm font-medium text-slate-700">
-                    Medications <span className="text-danger-500">*</span>
+                  <label className="text-sm font-medium text-slate-700 flex items-center gap-2">
+                    <Pill size={16} className="text-primary-500" />
+                    Medications <span className="text-red-500">*</span>
                   </label>
                   <Button
                     type="button"
@@ -1119,12 +1252,12 @@ export default function PrescriptionsPage() {
                 </div>
 
                 {formErrors.medications && (
-                  <p className="text-xs text-danger-500 mb-2">{formErrors.medications}</p>
+                  <p className="text-xs text-red-500 mb-2">{formErrors.medications}</p>
                 )}
 
-                <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-3 max-h-[400px] overflow-y-auto pr-1">
                   {medicationRows.map((row, idx) => (
-                    <div key={row.id} className="p-4 border border-slate-200 rounded-lg bg-slate-50/50">
+                    <div key={row.id} className="p-4 border border-slate-200 rounded-lg bg-gradient-to-br from-slate-50 to-slate-100/50 hover:border-primary-200 transition-colors">
                       <div className="flex items-center justify-between mb-3">
                         <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
                           Medication {idx + 1}
@@ -1144,13 +1277,13 @@ export default function PrescriptionsPage() {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                         <div>
                           <label className="block text-xs font-medium text-slate-600 mb-1">
-                            Medicine Name <span className="text-danger-500">*</span>
+                            Medicine Name <span className="text-red-500">*</span>
                           </label>
                           <input
                             type="text"
                             value={row.name}
                             onChange={e => handleMedicationChange(row.id, 'name', e.target.value)}
-                            className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 ${formErrors[row.id] ? 'border-danger-400' : 'border-slate-200 focus:border-primary-500'
+                            className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 transition-all ${formErrors[row.id] ? 'border-red-400' : 'border-slate-200 focus:border-primary-500'
                               }`}
                             placeholder="e.g., Amoxicillin"
                           />
@@ -1161,7 +1294,7 @@ export default function PrescriptionsPage() {
                             type="text"
                             value={row.dosage}
                             onChange={e => handleMedicationChange(row.id, 'dosage', e.target.value)}
-                            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500"
+                            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500 transition-all"
                             placeholder="e.g., 500mg"
                           />
                         </div>
@@ -1173,7 +1306,7 @@ export default function PrescriptionsPage() {
                           <select
                             value={row.frequency}
                             onChange={e => handleMedicationChange(row.id, 'frequency', e.target.value)}
-                            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500"
+                            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500 transition-all"
                           >
                             {FREQUENCY_OPTIONS.map(f => (
                               <option key={f} value={f} className="capitalize">
@@ -1188,7 +1321,7 @@ export default function PrescriptionsPage() {
                             type="text"
                             value={row.duration}
                             onChange={e => handleMedicationChange(row.id, 'duration', e.target.value)}
-                            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500"
+                            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500 transition-all"
                             placeholder="e.g., 7 days"
                           />
                         </div>
@@ -1200,13 +1333,13 @@ export default function PrescriptionsPage() {
                           type="text"
                           value={row.instructions}
                           onChange={e => handleMedicationChange(row.id, 'instructions', e.target.value)}
-                          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500"
+                          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500 transition-all"
                           placeholder="e.g., Take after meals"
                         />
                       </div>
 
                       {formErrors[row.id] && (
-                        <p className="text-xs text-danger-500 mt-2 flex items-center gap-1">
+                        <p className="text-xs text-red-500 mt-2 flex items-center gap-1">
                           <AlertCircle size={12} />
                           {formErrors[row.id]}
                         </p>
@@ -1219,33 +1352,46 @@ export default function PrescriptionsPage() {
               {/* Notes */}
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">Notes</label>
-                <textarea
-                  value={notes}
-                  onChange={e => setNotes(e.target.value)}
-                  rows={3}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500 resize-none"
-                  placeholder="Additional notes for the pharmacist..."
-                />
+                <div className="relative">
+                  <ClipboardList size={18} className="absolute left-3 top-3 text-slate-400" />
+                  <textarea
+                    value={notes}
+                    onChange={e => setNotes(e.target.value)}
+                    rows={3}
+                    className="w-full pl-10 pr-4 py-2.5 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-200 focus:border-primary-500 resize-none transition-all"
+                    placeholder="Additional notes for the pharmacist..."
+                  />
+                </div>
               </div>
 
               {/* Submit */}
-              <div className="flex gap-3 pt-2">
+              <div className="flex gap-3 pt-4 border-t border-slate-200">
                 <Button
                   type="button"
                   variant="ghost"
                   fullWidth
                   onClick={handleCloseCreate}
-                  disabled={creating}
+                  disabled={creating || editLoading}
                 >
                   Cancel
                 </Button>
                 <Button
                   type="submit"
                   fullWidth
-                  loading={creating}
-                  icon={creating ? undefined : <Plus size={16} />}
+                  loading={creating || editLoading}
+                  className="bg-gradient-to-r from-primary-600 to-primary-700 hover:from-primary-700 hover:to-primary-800 text-white shadow-lg shadow-primary-500/25 hover:shadow-primary-500/40 transition-all duration-200"
                 >
-                  Create Prescription
+                  {editing ? (
+                    <span className="flex items-center gap-2">
+                      <Edit2 size={18} />
+                      Update Prescription
+                    </span>
+                  ) : (
+                    <span className="flex items-center gap-2">
+                      <Plus size={18} />
+                      Create Prescription
+                    </span>
+                  )}
                 </Button>
               </div>
             </form>
