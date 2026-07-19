@@ -1,10 +1,10 @@
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { KeyRound, RefreshCw, Mail, ArrowLeft } from 'lucide-react';
+import { KeyRound, RefreshCw, Mail, User } from 'lucide-react';
 import AuthLayout from '../../layouts/AuthLayout';
 import Button from '../../components/Button';
 import { ROUTES } from '../../constants';
-import { verifyOTP, sendPasswordResetOTP } from '../../services/authService';
+import { verifyOTP, sendPasswordResetOTP, verifyPatientOTP, sendPatientOTP, verifyPatientResetOTP } from '../../services/authService';
 import { useToast } from '../../hooks/useToast';
 import ToastContainer from '../../components/Toast';
 
@@ -18,11 +18,15 @@ export default function OTPVerification() {
 
   const state = location.state as {
     email?: string;
-    type?: 'reset' | 'verify';
+    type?: 'reset' | 'verify' | 'patient_login' | 'patient_reset';
+    portalType?: 'staff' | 'patient';
+    isPatientOTP?: boolean;
   } | null;
 
   const email = state?.email ?? '';
   const type = state?.type ?? 'reset';
+  const portalType = state?.portalType ?? 'staff';
+  const isPatientOTP = state?.isPatientOTP ?? false;
 
   const [otp, setOtp] = useState<string[]>(Array(OTP_LENGTH).fill(''));
   const [loading, setLoading] = useState(false);
@@ -87,6 +91,34 @@ export default function OTPVerification() {
 
     setLoading(true);
     try {
+      // Handle Patient OTP Verification
+      if (isPatientOTP || portalType === 'patient') {
+        if (type === 'patient_reset') {
+          // Password reset verification
+          const result = await verifyPatientResetOTP(email, code);
+          if (result.success) {
+            addToast('success', 'OTP verified! Please set your new password.');
+            navigate('/patient-reset-password', { state: { email } });
+          } else {
+            setError('Invalid or expired OTP. Please try again.');
+            addToast('error', 'Verification failed. Please check your code.');
+          }
+        } else {
+          // Patient login verification
+          const result = await verifyPatientOTP(email, code);
+          if (result.success) {
+            addToast('success', 'Welcome back!');
+            navigate('/patient-dashboard');
+          } else {
+            setError('Invalid or expired OTP. Please try again.');
+            addToast('error', 'Verification failed. Please check your code.');
+          }
+        }
+        setLoading(false);
+        return;
+      }
+
+      // Handle Staff OTP Verification (existing logic)
       await verifyOTP(email, code, type === 'reset' ? 'recovery' : 'email');
       addToast('success', 'Code verified successfully!');
 
@@ -110,34 +142,89 @@ export default function OTPVerification() {
     setOtp(Array(OTP_LENGTH).fill(''));
     setError('');
     try {
-      await sendPasswordResetOTP(email);
-      addToast('success', 'A new code has been sent to your email.');
+      if (isPatientOTP || portalType === 'patient') {
+        // Patient resend
+        await sendPatientOTP(email);
+        addToast('success', 'A new code has been sent to your email.');
+      } else {
+        // Staff resend
+        await sendPasswordResetOTP(email);
+        addToast('success', 'A new code has been sent to your email.');
+      }
     } catch {
       addToast('error', 'Failed to resend. Please try again.');
     }
   };
 
-  const backTo = ROUTES.STAFF_LOGIN;
+  // Determine back route based on portal type
+  const getBackRoute = () => {
+    if (portalType === 'patient') {
+      return type === 'patient_reset' ? '/patient-forgot-password' : '/patient-login';
+    }
+    return type === 'reset' ? ROUTES.FORGOT_PASSWORD : ROUTES.STAFF_LOGIN;
+  };
+
+  // Determine title based on portal type
+  const getTitle = () => {
+    if (portalType === 'patient') {
+      return 'Patient Verification';
+    }
+    return type === 'reset' ? 'Reset Password Code' : 'Verify Your Email';
+  };
+
+  // Determine subtitle based on portal type
+  const getSubtitle = () => {
+    const action = type === 'reset' || type === 'patient_reset' ? 'reset your password' : 'verify your identity';
+    return email ? `We sent a 6-digit code to ${email} to ${action}` : 'Enter your 6-digit verification code';
+  };
+
+  // Get back label
+  const getBackLabel = () => {
+    return portalType === 'patient' ? 'Back to Login' : 'Back';
+  };
 
   return (
     <>
       <ToastContainer toasts={toasts} onRemove={removeToast} />
       <AuthLayout
-        title={type === 'reset' ? 'Reset Password Code' : 'Verify Your Email'}
-        subtitle={email ? `We sent a 6-digit code to ${email}` : 'Enter your 6-digit verification code'}
-        backLink={{ label: 'Back', to: type === 'reset' ? ROUTES.FORGOT_PASSWORD : backTo }}
+        title={getTitle()}
+        subtitle={getSubtitle()}
+        portalType={portalType}
+        backLink={{ label: getBackLabel(), to: getBackRoute() }}
       >
         <form onSubmit={handleVerify} className="flex flex-col items-center gap-5">
+          {/* Portal badge */}
+          <div className={`flex items-center gap-2 rounded-full px-4 py-2 ${portalType === 'patient'
+              ? 'bg-emerald-50 border border-emerald-100'
+              : 'bg-primary-50 border border-primary-100'
+            }`}>
+            {portalType === 'patient' ? (
+              <User size={14} className="text-emerald-600 shrink-0" />
+            ) : (
+              <Mail size={14} className="text-primary-600 shrink-0" />
+            )}
+            <span className={`text-sm font-medium ${portalType === 'patient' ? 'text-emerald-800' : 'text-primary-800'
+              }`}>
+              {portalType === 'patient' ? 'Patient Portal' : 'Staff Portal'}
+            </span>
+          </div>
+
           {/* Email badge */}
           {email && (
-            <div className="flex items-center gap-2 bg-primary-50 border border-primary-100 rounded-full px-4 py-2">
+            <div className={`flex items-center gap-2 rounded-full px-4 py-2 ${portalType === 'patient'
+                ? 'bg-emerald-50 border border-emerald-100'
+                : 'bg-primary-50 border border-primary-100'
+              }`}>
               <Mail size={14} className="text-primary-600 shrink-0" />
-              <span className="text-sm text-primary-800 font-medium truncate">{email}</span>
+              <span className={`text-sm font-medium truncate ${portalType === 'patient' ? 'text-emerald-800' : 'text-primary-800'
+                }`}>{email}</span>
             </div>
           )}
 
-          <div className="w-14 h-14 bg-primary-50 rounded-full flex items-center justify-center">
-            <KeyRound size={26} className="text-primary-600" />
+          <div className={`w-14 h-14 rounded-full flex items-center justify-center ${portalType === 'patient' ? 'bg-emerald-50' : 'bg-primary-50'
+            }`}>
+            <KeyRound size={26} className={`${portalType === 'patient' ? 'text-emerald-600' : 'text-primary-600'
+              }`} />
           </div>
 
           {/* OTP Boxes */}
@@ -159,8 +246,10 @@ export default function OTPVerification() {
                   error
                     ? 'border-danger-400 focus:ring-danger-200 text-danger-700'
                     : digit
-                    ? 'border-primary-500 focus:ring-primary-200 text-primary-800'
-                    : 'border-slate-200 focus:ring-primary-200 focus:border-primary-500 text-slate-800',
+                      ? portalType === 'patient'
+                        ? 'border-emerald-500 focus:ring-emerald-200 text-emerald-800'
+                        : 'border-primary-500 focus:ring-primary-200 text-primary-800'
+                      : 'border-slate-200 focus:ring-primary-200 focus:border-primary-500 text-slate-800',
                 ].join(' ')}
               />
             ))}
@@ -175,6 +264,8 @@ export default function OTPVerification() {
             fullWidth
             size="lg"
             loading={loading}
+            variant={portalType === 'patient' ? 'secondary' : 'primary'}
+            className={portalType === 'patient' ? 'bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-700 hover:to-emerald-800 text-white shadow-lg shadow-emerald-500/25' : ''}
           >
             {loading ? 'Verifying...' : 'Verify Code'}
           </Button>
@@ -188,7 +279,8 @@ export default function OTPVerification() {
               disabled={countdown > 0}
               className={[
                 'inline-flex items-center gap-1.5 text-sm font-medium transition-colors',
-                countdown > 0 ? 'text-slate-400 cursor-not-allowed' : 'text-primary-600 hover:text-primary-700',
+                countdown > 0 ? 'text-slate-400 cursor-not-allowed' :
+                  portalType === 'patient' ? 'text-emerald-600 hover:text-emerald-700' : 'text-primary-600 hover:text-primary-700',
               ].join(' ')}
             >
               <RefreshCw size={14} />

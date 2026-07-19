@@ -480,7 +480,6 @@ export async function checkTimeSlotAvailability(
 }
 
 // ==================== PRESCRIPTIONS ====================
-// ==================== PRESCRIPTIONS ====================
 
 export async function getPrescriptions(options?: {
   patientId?: string;
@@ -526,7 +525,6 @@ export async function getPrescriptions(options?: {
 
       if (fallbackError) throw fallbackError;
 
-      // Transform data to match expected format
       return (fallbackData || []).map(item => ({
         ...item,
         patient: null,
@@ -549,7 +547,6 @@ export async function getPrescriptions(options?: {
     }));
   } catch (error) {
     console.error('Error in getPrescriptions:', error);
-    // Return empty array instead of throwing
     return [];
   }
 }
@@ -572,7 +569,6 @@ export async function getPrescription(id: string): Promise<Prescription | null> 
 
     if (error) {
       console.error('Error fetching prescription:', error);
-      // Fallback: get without relationship
       const { data: fallbackData, error: fallbackError } = await supabase
         .from('public_prescriptions')
         .select('*')
@@ -731,7 +727,6 @@ export async function dispensePrescription(id: string): Promise<void> {
   }
 }
 
-// Get prescriptions count for doctor dashboard
 export async function getPrescriptionsCount(doctorId: string): Promise<number> {
   try {
     const { count, error } = await supabase
@@ -1031,7 +1026,6 @@ export async function getDashboardStats(): Promise<DashboardStats> {
   };
 }
 
-// Doctor Dashboard Stats
 export async function getDoctorDashboardStats(doctorId: string): Promise<{
   todayAppointments: number;
   totalPatients: number;
@@ -1276,6 +1270,218 @@ export async function updateStaffProfile(
     .eq('id', id);
 
   if (error) throw error;
+}
+
+// ==================== USER PREFERENCES ====================
+
+// NOTE: This matches your actual user_preferences table schema:
+// Columns: id, user_id, theme, primary_color, font_size, compact_mode, 
+//          sidebar_collapsed, border_radius, created_at, updated_at
+
+export interface UserPreferences {
+  id: string;
+  user_id: string;
+  theme: string;
+  primary_color: string;
+  font_size: string;
+  compact_mode: boolean;
+  sidebar_collapsed: boolean;
+  border_radius: string;
+  created_at: string;
+  updated_at: string;
+}
+
+// Get user preferences
+export async function getUserPreferences(userId: string): Promise<UserPreferences | null> {
+  const { data, error } = await supabase
+    .from('user_preferences')
+    .select('*')
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (error) {
+    console.error('Error fetching user preferences:', error);
+    return null;
+  }
+
+  return data;
+}
+
+// Update or create user preferences
+export async function updateUserPreferences(
+  userId: string,
+  preferences: Partial<Omit<UserPreferences, 'id' | 'user_id' | 'created_at' | 'updated_at'>>
+): Promise<UserPreferences> {
+  // Check if exists
+  const { data: existing, error: checkError } = await supabase
+    .from('user_preferences')
+    .select('id')
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (checkError && checkError.code !== 'PGRST116') {
+    throw checkError;
+  }
+
+  let result;
+  if (existing) {
+    // Update
+    const { data, error } = await supabase
+      .from('user_preferences')
+      .update({
+        ...preferences,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('user_id', userId)
+      .select()
+      .single();
+
+    if (error) throw error;
+    result = data;
+  } else {
+    // Insert with defaults
+    const { data, error } = await supabase
+      .from('user_preferences')
+      .insert({
+        user_id: userId,
+        theme: preferences.theme || 'light',
+        primary_color: preferences.primary_color || 'blue',
+        font_size: preferences.font_size || 'medium',
+        compact_mode: preferences.compact_mode ?? false,
+        sidebar_collapsed: preferences.sidebar_collapsed ?? false,
+        border_radius: preferences.border_radius || 'medium',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .select()
+      .single();
+
+    if (error) throw error;
+    result = data;
+  }
+
+  return result;
+}
+
+// Get notification preferences (using the same user_preferences table)
+export interface NotificationPreferences {
+  new_appointments: boolean;
+  patient_admissions: boolean;
+  payment_received: boolean;
+  lab_results: boolean;
+  weekly_summary: boolean;
+}
+
+// Since your user_preferences table doesn't have a JSONB preferences column,
+// we'll store notification preferences in a separate table or use a JSONB column
+// For now, let's use a helper that stores in a JSONB column if you add it
+// OR we can use localStorage for notification preferences
+
+// Option 1: Use localStorage for notification preferences (simpler)
+export function getNotificationPreferencesFromLocal(userId: string): NotificationPreferences {
+  const key = `hms_notifications_${userId}`;
+  const stored = localStorage.getItem(key);
+  if (stored) {
+    try {
+      return JSON.parse(stored);
+    } catch {
+      // fall through
+    }
+  }
+  return {
+    new_appointments: true,
+    patient_admissions: true,
+    payment_received: true,
+    lab_results: true,
+    weekly_summary: true,
+  };
+}
+
+export function saveNotificationPreferencesToLocal(userId: string, preferences: NotificationPreferences): void {
+  const key = `hms_notifications_${userId}`;
+  localStorage.setItem(key, JSON.stringify(preferences));
+}
+
+// Option 2: If you want to store in Supabase, you need to add a JSONB column to user_preferences
+// Run this SQL in Supabase SQL Editor:
+// ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS notification_preferences JSONB DEFAULT 
+// jsonb_build_object('new_appointments', true, 'patient_admissions', true, 'payment_received', true, 'lab_results', true, 'weekly_summary', true);
+
+// Then use these functions:
+export async function getNotificationPreferences(userId: string): Promise<NotificationPreferences | null> {
+  const { data, error } = await supabase
+    .from('user_preferences')
+    .select('notification_preferences')
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (error) {
+    console.error('Error fetching notification preferences:', error);
+    return null;
+  }
+
+  if (data?.notification_preferences) {
+    const defaultPrefs = {
+      new_appointments: true,
+      patient_admissions: true,
+      payment_received: true,
+      lab_results: true,
+      weekly_summary: true,
+    };
+    return {
+      ...defaultPrefs,
+      ...(data.notification_preferences || {}),
+    };
+  }
+
+  return null;
+}
+
+export async function updateNotificationPreferences(
+  userId: string,
+  preferences: NotificationPreferences
+): Promise<void> {
+  // Check if exists
+  const { data: existing, error: checkError } = await supabase
+    .from('user_preferences')
+    .select('id')
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (checkError && checkError.code !== 'PGRST116') {
+    throw checkError;
+  }
+
+  if (existing) {
+    // Update
+    const { error } = await supabase
+      .from('user_preferences')
+      .update({
+        notification_preferences: preferences,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('user_id', userId);
+
+    if (error) throw error;
+  } else {
+    // Insert with defaults
+    const { error } = await supabase
+      .from('user_preferences')
+      .insert({
+        user_id: userId,
+        theme: 'light',
+        primary_color: 'blue',
+        font_size: 'medium',
+        compact_mode: false,
+        sidebar_collapsed: false,
+        border_radius: 'medium',
+        notification_preferences: preferences,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      });
+
+    if (error) throw error;
+  }
 }
 
 // ==================== REPORTS DATA ====================

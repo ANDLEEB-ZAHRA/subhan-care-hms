@@ -1,9 +1,13 @@
+// src/pages/dashboard/BillingDashboard.tsx
+
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { DollarSign, FileText, AlertCircle, Receipt, CheckCircle, Clock, TrendingUp, Loader2, Users } from 'lucide-react';
+import { DollarSign, FileText, AlertCircle, Receipt, CheckCircle, Clock, TrendingUp, Loader2, Users, RefreshCw } from 'lucide-react';
 import Card from '../../components/Card';
+import Button from '../../components/Button';
 import { useAuth } from '../../hooks/useAuth';
 import { getInvoices } from '../../services/hospitalService';
+import { handleApiError } from '../../services/apiErrorHandler';
 import type { Invoice } from '../../types';
 
 export default function BillingDashboard() {
@@ -21,54 +25,72 @@ export default function BillingDashboard() {
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Fetch data with error handling
+  const fetchData = async (showLoading = true) => {
+    if (showLoading) {
+      setLoading(true);
+    } else {
+      setRefreshing(true);
+    }
+    setError(null);
+
+    try {
+      const today = new Date().toISOString().split('T')[0];
+
+      const [allInvoices, pendingInvoices] = await Promise.all([
+        getInvoices({ limit: 50 }),
+        getInvoices({ status: 'pending' }),
+      ]);
+
+      const allInvoiceData = allInvoices || [];
+      const pendingInvoiceData = pendingInvoices || [];
+
+      setInvoices(allInvoiceData.slice(0, 10));
+
+      const totalRevenue = allInvoiceData
+        .filter(inv => inv.payment_status === 'paid')
+        .reduce((sum, inv) => sum + (inv.paid_amount || 0), 0);
+
+      const pendingAmount = pendingInvoiceData
+        .reduce((sum, inv) => sum + (inv.grand_total - (inv.paid_amount || 0)), 0);
+
+      const partialInvoices = allInvoiceData.filter(inv => inv.payment_status === 'partial');
+      const outstandingFromPartial = partialInvoices
+        .reduce((sum, inv) => sum + (inv.grand_total - (inv.paid_amount || 0)), 0);
+
+      const collectedToday = allInvoiceData
+        .filter(inv => inv.updated_at?.startsWith(today) && inv.payment_status !== 'pending')
+        .reduce((sum, inv) => sum + (inv.paid_amount || 0), 0);
+
+      setStats({
+        totalRevenue,
+        pendingAmount,
+        collectedToday,
+        outstandingAmount: pendingAmount + outstandingFromPartial,
+      });
+    } catch (err: any) {
+      const handled = handleApiError(err, 'BillingDashboard');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to load dashboard data');
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  };
 
   useEffect(() => {
-    const fetchData = async () => {
-      try {
-        setLoading(true);
-        const today = new Date().toISOString().split('T')[0];
-
-        const [allInvoices, pendingInvoices] = await Promise.all([
-          getInvoices({ limit: 50 }),
-          getInvoices({ status: 'pending' }),
-        ]);
-
-        const allInvoiceData = allInvoices || [];
-        const pendingInvoiceData = pendingInvoices || [];
-
-        setInvoices(allInvoiceData.slice(0, 10));
-
-        const totalRevenue = allInvoiceData
-          .filter(inv => inv.payment_status === 'paid')
-          .reduce((sum, inv) => sum + (inv.paid_amount || 0), 0);
-
-        const pendingAmount = pendingInvoiceData
-          .reduce((sum, inv) => sum + (inv.grand_total - (inv.paid_amount || 0)), 0);
-
-        const partialInvoices = allInvoiceData.filter(inv => inv.payment_status === 'partial');
-        const outstandingFromPartial = partialInvoices
-          .reduce((sum, inv) => sum + (inv.grand_total - (inv.paid_amount || 0)), 0);
-
-        const collectedToday = allInvoiceData
-          .filter(inv => inv.updated_at?.startsWith(today) && inv.payment_status !== 'pending')
-          .reduce((sum, inv) => sum + (inv.paid_amount || 0), 0);
-
-        setStats({
-          totalRevenue,
-          pendingAmount,
-          collectedToday,
-          outstandingAmount: pendingAmount + outstandingFromPartial,
-        });
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load dashboard data');
-      } finally {
-        setLoading(false);
-      }
-    };
-
     fetchData();
   }, []);
 
+  // Handle refresh
+  const handleRefresh = () => {
+    fetchData(false);
+  };
+
+  // Loading state
   if (loading) {
     return (
       <div className="flex items-center justify-center h-[60vh]">
@@ -80,15 +102,36 @@ export default function BillingDashboard() {
     );
   }
 
+  // Error state
   if (error) {
     return (
-      <div className="flex flex-col items-center justify-center h-[60vh] gap-4">
-        <AlertCircle size={40} className="text-danger-500" />
-        <p className="text-slate-700 font-medium">Failed to load dashboard</p>
-        <p className="text-slate-500 text-sm">{error}</p>
-        <button onClick={() => window.location.reload()} className="text-primary-600 hover:text-primary-700 text-sm font-medium">
-          Refresh Page
-        </button>
+      <div className="flex flex-col items-center justify-center h-[60vh] gap-6 p-8">
+        <div className="text-center max-w-md">
+          <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+            <AlertCircle size={40} className="text-red-500" />
+          </div>
+          <h3 className="text-xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+            Something Went Wrong
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            {error}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button
+              variant="primary"
+              icon={<RefreshCw size={16} />}
+              onClick={handleRefresh}
+            >
+              Try Again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => window.location.href = '/dashboard'}
+            >
+              Go to Dashboard
+            </Button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -128,6 +171,7 @@ export default function BillingDashboard() {
 
   return (
     <div className="flex flex-col gap-6">
+      {/* Header */}
       <div className="flex items-start justify-between flex-wrap gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-800">{greeting}, {displayName}!</h1>
@@ -137,6 +181,15 @@ export default function BillingDashboard() {
           </p>
         </div>
         <div className="flex items-center gap-3">
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />}
+            onClick={handleRefresh}
+            disabled={refreshing}
+          >
+            Refresh
+          </Button>
           <Link
             to="/dashboard/billing"
             className="flex items-center gap-2 bg-green-600 hover:bg-green-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
@@ -147,6 +200,7 @@ export default function BillingDashboard() {
         </div>
       </div>
 
+      {/* Stats Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
         {statsCards.map(({ label, value, icon: Icon, color, bg }) => (
           <Card key={label} className="flex flex-col gap-4">
@@ -168,7 +222,9 @@ export default function BillingDashboard() {
         ))}
       </div>
 
+      {/* Content Grid */}
       <div className="grid lg:grid-cols-3 gap-6">
+        {/* Recent Invoices */}
         <div className="lg:col-span-2">
           <Card padding="none">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
@@ -208,12 +264,11 @@ export default function BillingDashboard() {
                           )}
                         </td>
                         <td className="px-5 py-3">
-                          <span className={`px-2 py-1 rounded-full text-xs font-semibold ${
-                            inv.payment_status === 'paid' ? 'bg-secondary-100 text-secondary-700' :
-                            inv.payment_status === 'partial' ? 'bg-primary-100 text-primary-700' :
-                            inv.payment_status === 'pending' ? 'bg-amber-100 text-amber-700' :
-                            'bg-danger-100 text-danger-700'
-                          }`}>
+                          <span className={`px-2 py-1 rounded-full text-xs font-semibold ${inv.payment_status === 'paid' ? 'bg-secondary-100 text-secondary-700' :
+                              inv.payment_status === 'partial' ? 'bg-primary-100 text-primary-700' :
+                                inv.payment_status === 'pending' ? 'bg-amber-100 text-amber-700' :
+                                  'bg-danger-100 text-danger-700'
+                            }`}>
                             {inv.payment_status}
                           </span>
                         </td>
@@ -226,7 +281,9 @@ export default function BillingDashboard() {
           </Card>
         </div>
 
+        {/* Right Column */}
         <div className="flex flex-col gap-5">
+          {/* Pending Payments */}
           <Card>
             <h2 className="font-semibold text-slate-800 mb-4 flex items-center gap-2">
               <Clock size={18} className="text-amber-500" />
@@ -266,6 +323,7 @@ export default function BillingDashboard() {
             </Link>
           </Card>
 
+          {/* Quick Payment Card */}
           <Card className="bg-gradient-to-br from-green-600 to-green-700 border-green-500">
             <div className="flex flex-col gap-3">
               <div className="w-10 h-10 bg-white/20 rounded-lg flex items-center justify-center">
@@ -284,6 +342,7 @@ export default function BillingDashboard() {
         </div>
       </div>
 
+      {/* Quick Actions */}
       <Card>
         <h2 className="font-semibold text-slate-800 mb-4">Quick Actions</h2>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

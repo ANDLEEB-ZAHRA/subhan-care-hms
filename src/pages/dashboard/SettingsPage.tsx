@@ -1,3 +1,5 @@
+// src/pages/dashboard/SettingsPage.tsx
+
 import { useState, useEffect, useCallback } from 'react';
 import {
   Settings as SettingsIcon,
@@ -15,6 +17,13 @@ import {
   Loader2,
   Stethoscope,
   Type,
+  Calendar,
+  Users,
+  CreditCard,
+  FlaskRound as Flask,
+  BarChart3,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { supabase } from '../../services/supabase';
 import {
@@ -23,7 +32,12 @@ import {
   createNotification,
   getDoctorByProfileId,
   updateDoctor,
+  getNotificationPreferences,
+  updateNotificationPreferences,
+  getNotificationPreferencesFromLocal,
+  saveNotificationPreferencesToLocal,
 } from '../../services/hospitalService';
+import { handleApiError } from '../../services/apiErrorHandler';
 import { useAuth } from '../../hooks/useAuth';
 import Card from '../../components/Card';
 import Button from '../../components/Button';
@@ -43,28 +57,28 @@ interface TabConfig {
 const ALL_ROLES = ['admin', 'doctor', 'receptionist', 'pharmacist', 'billing_staff'];
 
 const TABS: TabConfig[] = [
-  { id: 'hospital', label: 'Hospital Information', icon: Building2, roles: ['admin'] },
+  { id: 'hospital', label: 'Hospital', icon: Building2, roles: ['admin'] },
   { id: 'profile', label: 'Profile', icon: User, roles: ALL_ROLES },
-  { id: 'preferences', label: 'System Preferences', icon: Sliders, roles: ['admin'] },
-  { id: 'notifications', label: 'Notifications', icon: Bell, roles: ['admin', 'doctor', 'receptionist'] },
+  { id: 'preferences', label: 'System', icon: Sliders, roles: ['admin'] },
+  { id: 'notifications', label: 'Notifications', icon: Bell, roles: ['admin', 'doctor', 'receptionist', 'pharmacist', 'billing_staff'] },
   { id: 'appearance', label: 'Appearance', icon: Palette, roles: ALL_ROLES },
 ];
 
 const CURRENCIES = [
-  { value: 'PKR', label: 'PKR - Pakistani Rupee' },
-  { value: 'USD', label: 'USD - US Dollar' },
-  { value: 'EUR', label: 'EUR - Euro' },
-  { value: 'GBP', label: 'GBP - British Pound' },
-  { value: 'INR', label: 'INR - Indian Rupee' },
-  { value: 'AED', label: 'AED - UAE Dirham' },
+  { value: 'PKR', label: 'PKR' },
+  { value: 'USD', label: 'USD' },
+  { value: 'EUR', label: 'EUR' },
+  { value: 'GBP', label: 'GBP' },
+  { value: 'INR', label: 'INR' },
+  { value: 'AED', label: 'AED' },
 ];
 
 const TIMEZONES = [
-  { value: 'Asia/Karachi', label: 'Asia/Karachi (PKT)' },
-  { value: 'Asia/Dubai', label: 'Asia/Dubai (GST)' },
-  { value: 'Asia/Kolkata', label: 'Asia/Kolkata (IST)' },
-  { value: 'America/New_York', label: 'America/New_York (EST)' },
-  { value: 'Europe/London', label: 'Europe/London (GMT)' },
+  { value: 'Asia/Karachi', label: 'PKT' },
+  { value: 'Asia/Dubai', label: 'GST' },
+  { value: 'Asia/Kolkata', label: 'IST' },
+  { value: 'America/New_York', label: 'EST' },
+  { value: 'Europe/London', label: 'GMT' },
   { value: 'UTC', label: 'UTC' },
 ];
 
@@ -89,6 +103,68 @@ const FONT_SIZES = [
   { value: 'medium', label: 'Medium' },
   { value: 'large', label: 'Large' },
 ];
+
+interface NotificationOption {
+  id: 'new_appointments' | 'patient_admissions' | 'payment_received' | 'lab_results' | 'weekly_summary';
+  label: string;
+  description: string;
+  icon: typeof Bell;
+  roles: string[];
+}
+
+interface NotificationPreferences {
+  new_appointments: boolean;
+  patient_admissions: boolean;
+  payment_received: boolean;
+  lab_results: boolean;
+  weekly_summary: boolean;
+}
+
+const NOTIFICATION_OPTIONS: NotificationOption[] = [
+  {
+    id: 'new_appointments',
+    label: 'New Appointments',
+    description: 'Get notified when a new appointment is booked',
+    icon: Calendar,
+    roles: ['admin', 'doctor', 'receptionist'],
+  },
+  {
+    id: 'patient_admissions',
+    label: 'Patient Admissions',
+    description: 'Alerts for new patient admissions',
+    icon: Users,
+    roles: ['admin', 'receptionist'],
+  },
+  {
+    id: 'payment_received',
+    label: 'Payment Received',
+    description: 'Notifications for completed payments',
+    icon: CreditCard,
+    roles: ['admin', 'billing_staff'],
+  },
+  {
+    id: 'lab_results',
+    label: 'Lab Results Ready',
+    description: 'Alerts when lab results are available',
+    icon: Flask,
+    roles: ['admin', 'doctor'],
+  },
+  {
+    id: 'weekly_summary',
+    label: 'Weekly Summary',
+    description: 'Digest of hospital activity every Monday',
+    icon: BarChart3,
+    roles: ['admin'],
+  },
+];
+
+const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
+  new_appointments: true,
+  patient_admissions: true,
+  payment_received: true,
+  lab_results: true,
+  weekly_summary: true,
+};
 
 const DEFAULT_SETTINGS: HospitalSettings = {
   id: 1,
@@ -195,29 +271,64 @@ function setLocalSetting(userId: string | undefined, key: string, value: string)
   localStorage.setItem(getUserSettingsKey(userId, key), value);
 }
 
-function Toggle({ checked, onChange, label, description }: {
+// ---- Toggle Component ----
+function Toggle({ checked, onChange, label, description, disabled = false }: {
   checked: boolean;
   onChange: (value: boolean) => void;
   label: string;
   description?: string;
+  disabled?: boolean;
 }) {
   return (
-    <div className="flex items-center justify-between py-3">
-      <div className="flex flex-col">
-        <span className="text-sm font-medium text-slate-700 dark:text-slate-300">{label}</span>
-        {description && <span className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{description}</span>}
+    <div className={`flex items-center justify-between py-1.5 ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}>
+      <div className="flex flex-col pr-2 min-w-0 flex-1">
+        <span className="text-sm font-medium text-slate-700 dark:text-slate-300 truncate">{label}</span>
+        {description && <span className="text-xs text-slate-500 dark:text-slate-400 truncate">{description}</span>}
       </div>
       <button
         type="button"
         role="switch"
         aria-checked={checked}
-        onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-primary-200 focus:ring-offset-2 ${checked ? 'bg-primary-600' : 'bg-slate-300 dark:bg-slate-600'
-          }`}
+        onClick={() => !disabled && onChange(!checked)}
+        disabled={disabled}
+        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-primary-200 dark:focus:ring-primary-700 focus:ring-offset-2 dark:focus:ring-offset-slate-800 ${checked ? 'bg-primary-600' : 'bg-slate-300 dark:bg-slate-600'
+          } ${disabled ? 'pointer-events-none' : ''}`}
       >
-        <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform duration-200 mt-0.5 ${checked ? 'translate-x-5' : 'translate-x-0.5'
+        <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform duration-200 mt-0.75 ${checked ? 'translate-x-5' : 'translate-x-0.5'
           }`} />
       </button>
+    </div>
+  );
+}
+
+// ---- Notification Item Component ----
+function NotificationItem({
+  label,
+  description,
+  icon: Icon,
+  checked,
+  onChange,
+  disabled = false,
+}: {
+  label: string;
+  description: string;
+  icon: typeof Bell;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-700 last:border-0">
+      <div className="flex items-start gap-2 min-w-0 flex-1">
+        <div className="p-1 rounded-card bg-primary-50 dark:bg-primary-900/20 mt-0.5 shrink-0">
+          <Icon size={12} className="text-primary-600 dark:text-primary-400" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <span className="text-sm font-medium text-slate-700 dark:text-slate-300 block truncate">{label}</span>
+          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{description}</p>
+        </div>
+      </div>
+      <Toggle checked={checked} onChange={onChange} label="" disabled={disabled} />
     </div>
   );
 }
@@ -229,7 +340,7 @@ function Field({ label, htmlFor, children, hint }: {
   hint?: string;
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-col gap-0.5">
       <label htmlFor={htmlFor} className="text-sm font-medium text-slate-700 dark:text-slate-300">{label}</label>
       {children}
       {hint && <p className="text-xs text-slate-500 dark:text-slate-400">{hint}</p>}
@@ -237,7 +348,7 @@ function Field({ label, htmlFor, children, hint }: {
   );
 }
 
-const INPUT_CLASS = 'w-full rounded-card border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-500 input-height px-3 text-sm transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary-200 dark:focus:ring-primary-700 focus:border-primary-500 dark:focus:border-primary-500';
+const INPUT_CLASS = 'w-full rounded-card border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-500 px-2.5 py-1.5 text-sm transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary-200 dark:focus:ring-primary-700 focus:border-primary-500 dark:focus:border-primary-500';
 
 export default function SettingsPage() {
   const { toasts, addToast, removeToast } = useToast();
@@ -248,6 +359,8 @@ export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<TabId>(availableTabs[0]?.id ?? 'profile');
 
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState<Record<string, boolean>>({});
 
   const [settings, setSettings] = useState<HospitalSettings>(DEFAULT_SETTINGS);
@@ -264,6 +377,9 @@ export default function SettingsPage() {
     consultationFee: string;
     isAvailable: boolean;
   } | null>(null);
+
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFS);
+  const [notificationLoading, setNotificationLoading] = useState(false);
 
   const [theme, setTheme] = useState(() => getLocalSetting(user?.id, 'theme', 'light'));
   const [primaryColor, setPrimaryColor] = useState(() => getLocalSetting(user?.id, 'primaryColor', 'blue'));
@@ -297,8 +413,38 @@ export default function SettingsPage() {
     return () => mediaQuery.removeEventListener('change', handleChange);
   }, [theme]);
 
-  const loadSettings = useCallback(async () => {
-    setLoading(true);
+  const loadNotificationPreferences = useCallback(async () => {
+    if (!user?.id) return;
+    setNotificationLoading(true);
+    try {
+      const prefs = await getNotificationPreferences(user.id);
+      if (prefs) {
+        setNotificationPrefs(prefs);
+        saveNotificationPreferencesToLocal(user.id, prefs);
+      } else {
+        const localPrefs = getNotificationPreferencesFromLocal(user.id);
+        setNotificationPrefs(localPrefs);
+      }
+    } catch (err: any) {
+      console.error('Error loading notification preferences:', err);
+      const handled = handleApiError(err, 'loadNotificationPreferences');
+      if (!handled && user?.id) {
+        const localPrefs = getNotificationPreferencesFromLocal(user.id);
+        setNotificationPrefs(localPrefs);
+      }
+    } finally {
+      setNotificationLoading(false);
+    }
+  }, [user?.id]);
+
+  const loadSettings = useCallback(async (showLoading = true) => {
+    if (showLoading) {
+      setLoading(true);
+    } else {
+      setRefreshing(true);
+    }
+    setError(null);
+
     try {
       if (userRole === 'admin') {
         const data = await getHospitalSettings();
@@ -318,18 +464,30 @@ export default function SettingsPage() {
           });
         }
       }
-    } catch (err) {
-      addToast('error', 'Failed to load settings.');
-      console.error(err);
+
+      await loadNotificationPreferences();
+    } catch (err: any) {
+      console.error('Error loading settings:', err);
+      const handled = handleApiError(err, 'SettingsPage');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to load settings');
+        addToast('error', 'Failed to load settings.');
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
-  }, [userRole, profile?.id, profile?.full_name, addToast]);
+  }, [userRole, profile?.id, profile?.full_name, addToast, loadNotificationPreferences]);
 
   useEffect(() => { loadSettings(); }, [loadSettings]);
 
+  const handleRefresh = () => {
+    loadSettings(false);
+  };
+
   async function handleSaveHospital() {
     setSaving(s => ({ ...s, hospital: true }));
+    setError(null);
     try {
       const updated = await updateHospitalSettings({
         hospital_name: settings.hospital_name,
@@ -342,8 +500,12 @@ export default function SettingsPage() {
       });
       setSettings(updated);
       addToast('success', 'Hospital information saved.');
-    } catch (err) {
-      addToast('error', 'Failed to save hospital information.');
+    } catch (err: any) {
+      const handled = handleApiError(err, 'handleSaveHospital');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to save hospital information');
+        addToast('error', 'Failed to save hospital information.');
+      }
       console.error(err);
     } finally {
       setSaving(s => ({ ...s, hospital: false }));
@@ -353,9 +515,13 @@ export default function SettingsPage() {
   async function handleSaveProfile() {
     if (!profile?.id) { addToast('error', 'Unable to identify user.'); return; }
     setSaving(s => ({ ...s, profile: true }));
+    setError(null);
     try {
-      const { error } = await supabase.from('profiles').update({ full_name: fullName }).eq('id', profile.id);
-      if (error) throw error;
+      const { error: updateError } = await supabase.from('profiles').update({ full_name: fullName }).eq('id', profile.id);
+      if (updateError) {
+        const handled = handleApiError(updateError, 'updateProfile');
+        if (!handled) throw updateError;
+      }
 
       if (userRole === 'doctor' && doctorProfile) {
         const doc = await getDoctorByProfileId(profile.id);
@@ -373,8 +539,12 @@ export default function SettingsPage() {
       }
 
       addToast('success', 'Profile updated successfully.');
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to update profile.');
+    } catch (err: any) {
+      const handled = handleApiError(err, 'handleSaveProfile');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to update profile');
+        addToast('error', err instanceof Error ? err.message : 'Failed to update profile.');
+      }
       console.error(err);
     } finally {
       setSaving(s => ({ ...s, profile: false }));
@@ -386,14 +556,22 @@ export default function SettingsPage() {
     if (newPassword.length < 6) { setPasswordError('Password must be at least 6 characters.'); return; }
     if (newPassword !== confirmPassword) { setPasswordError('Passwords do not match.'); return; }
     setSaving(s => ({ ...s, password: true }));
+    setError(null);
     try {
-      const { error } = await supabase.auth.updateUser({ password: newPassword });
-      if (error) throw error;
+      const { error: passError } = await supabase.auth.updateUser({ password: newPassword });
+      if (passError) {
+        const handled = handleApiError(passError, 'changePassword');
+        if (!handled) throw passError;
+      }
       addToast('success', 'Password changed successfully.');
       setNewPassword('');
       setConfirmPassword('');
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to change password.');
+    } catch (err: any) {
+      const handled = handleApiError(err, 'changePassword');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to change password');
+        addToast('error', err instanceof Error ? err.message : 'Failed to change password.');
+      }
       console.error(err);
     } finally {
       setSaving(s => ({ ...s, password: false }));
@@ -402,6 +580,7 @@ export default function SettingsPage() {
 
   async function handleSavePreferences() {
     setSaving(s => ({ ...s, preferences: true }));
+    setError(null);
     try {
       const updated = await updateHospitalSettings({
         currency: settings.currency,
@@ -412,8 +591,12 @@ export default function SettingsPage() {
       });
       setSettings(updated);
       addToast('success', 'Preferences saved.');
-    } catch (err) {
-      addToast('error', 'Failed to save preferences.');
+    } catch (err: any) {
+      const handled = handleApiError(err, 'handleSavePreferences');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to save preferences');
+        addToast('error', 'Failed to save preferences.');
+      }
       console.error(err);
     } finally {
       setSaving(s => ({ ...s, preferences: false }));
@@ -421,24 +604,40 @@ export default function SettingsPage() {
   }
 
   async function handleSaveNotifications() {
+    if (!user?.id) {
+      addToast('error', 'Unable to identify user.');
+      return;
+    }
     setSaving(s => ({ ...s, notifications: true }));
+    setError(null);
     try {
+      await updateNotificationPreferences(user.id, notificationPrefs);
+      saveNotificationPreferencesToLocal(user.id, notificationPrefs);
+
       if (userRole === 'admin') {
-        const updated = await updateHospitalSettings({
+        await updateHospitalSettings({
           enable_email_notifications: settings.enable_email_notifications,
           enable_sms_notifications: settings.enable_sms_notifications,
         });
-        setSettings(updated);
       }
+
       await createNotification({
         title: 'Notification Settings Updated',
         message: 'Your notification preferences have been updated.',
         type: 'system',
         user_id: profile?.id ?? null,
+        target_role: userRole,
+        related_id: user.id,
+        related_type: 'user_preferences',
       });
+
       addToast('success', 'Notification settings saved.');
-    } catch (err) {
-      addToast('error', 'Failed to save notification settings.');
+    } catch (err: any) {
+      const handled = handleApiError(err, 'handleSaveNotifications');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to save notification settings');
+        addToast('error', 'Failed to save notification settings.');
+      }
       console.error(err);
     } finally {
       setSaving(s => ({ ...s, notifications: false }));
@@ -459,18 +658,55 @@ export default function SettingsPage() {
     addToast('success', 'Appearance settings applied.');
   }
 
+  function updateNotificationPreference(key: keyof NotificationPreferences, value: boolean) {
+    setNotificationPrefs(prev => ({
+      ...prev,
+      [key]: value,
+    }));
+  }
+
   const getThemeIcon = (themeValue: string) => {
     const found = THEMES.find(t => t.value === themeValue);
     return found ? found.icon : Sun;
   };
   const ThemeIcon = getThemeIcon(theme);
 
-  if (loading) {
+  const availableNotifications = NOTIFICATION_OPTIONS.filter(opt =>
+    opt.roles.includes(userRole)
+  );
+
+  if (loading && !refreshing) {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
         <div className="flex flex-col items-center gap-3">
-          <Loader2 size={40} className="animate-spin text-primary-600" />
+          <Loader2 size={40} className="animate-spin text-primary-600 dark:text-primary-400" />
           <p className="text-sm text-slate-500 dark:text-slate-400 font-medium">Loading settings…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[60vh] gap-6 p-8">
+        <div className="text-center max-w-md">
+          <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+            <AlertCircle size={40} className="text-red-500" />
+          </div>
+          <h3 className="text-xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+            Something Went Wrong
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            {error}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button variant="primary" icon={<RefreshCw size={16} />} onClick={handleRefresh}>
+              Try Again
+            </Button>
+            <Button variant="outline" onClick={() => window.location.href = '/dashboard'}>
+              Go to Dashboard
+            </Button>
+          </div>
         </div>
       </div>
     );
@@ -478,375 +714,66 @@ export default function SettingsPage() {
 
   return (
     <>
-      {/* CSS Styles for appearance settings */}
-      <style>{`
-        /* Dark mode support */
-        .dark {
-          --bg-primary: #0f172a;
-          --bg-secondary: #1e293b;
-          --text-primary: #f1f5f9;
-          --text-secondary: #94a3b8;
-          --border-color: #334155;
-        }
-
-        /* Dark mode overrides for common elements */
-        .dark body {
-          background-color: #0f172a;
-          color: #f1f5f9;
-        }
-
-        .dark .bg-white {
-          background-color: #1e293b !important;
-        }
-
-        .dark .bg-slate-50 {
-          background-color: #1e293b !important;
-        }
-
-        .dark .bg-slate-100 {
-          background-color: #334155 !important;
-        }
-
-        .dark .text-slate-800 {
-          color: #f1f5f9 !important;
-        }
-
-        .dark .text-slate-700 {
-          color: #e2e8f0 !important;
-        }
-
-        .dark .text-slate-600 {
-          color: #cbd5e1 !important;
-        }
-
-        .dark .text-slate-500 {
-          color: #94a3b8 !important;
-        }
-
-        .dark .text-slate-400 {
-          color: #64748b !important;
-        }
-
-        .dark .border-slate-200 {
-          border-color: #334155 !important;
-        }
-
-        .dark .border-slate-100 {
-          border-color: #1e293b !important;
-        }
-
-        .dark .divide-slate-100 > * + * {
-          border-color: #334155 !important;
-        }
-
-        .dark .hover\\:bg-slate-50:hover {
-          background-color: #334155 !important;
-        }
-
-        .dark .hover\\:bg-slate-100:hover {
-          background-color: #334155 !important;
-        }
-
-        .dark .hover\\:bg-slate-200:hover {
-          background-color: #475569 !important;
-        }
-
-        /* Card dark mode */
-        .dark .bg-white.rounded-card {
-          background-color: #1e293b !important;
-          border-color: #334155 !important;
-        }
-
-        /* Input dark mode */
-        .dark input, .dark select {
-          background-color: #0f172a !important;
-          border-color: #334155 !important;
-          color: #f1f5f9 !important;
-        }
-
-        .dark input:disabled, .dark select:disabled {
-          background-color: #1e293b !important;
-          opacity: 0.6;
-        }
-
-        .dark input::placeholder {
-          color: #64748b !important;
-        }
-
-        /* Primary color CSS variables */
-        :root {
-          --primary-color: #2563eb;
-          --primary-50: #2563eb14;
-          --primary-100: #2563eb33;
-          --primary-200: #2563eb66;
-          --primary-300: #2563eb99;
-          --primary-400: #2563ebbb;
-          --primary-500: #2563eb;
-          --primary-600: #2563ebcc;
-          --primary-700: #2563eb99;
-        }
-
-        [data-primary="blue"] {
-          --primary-color: #2563eb;
-        }
-        [data-primary="green"] {
-          --primary-color: #16a34a;
-        }
-        [data-primary="teal"] {
-          --primary-color: #0d9488;
-        }
-        [data-primary="orange"] {
-          --primary-color: #ea580c;
-        }
-        [data-primary="rose"] {
-          --primary-color: #e11d48;
-        }
-
-        /* Apply primary color to common elements */
-        .bg-primary-50 {
-          background-color: var(--primary-50) !important;
-        }
-        .bg-primary-100 {
-          background-color: var(--primary-100) !important;
-        }
-        .bg-primary-200 {
-          background-color: var(--primary-200) !important;
-        }
-        .bg-primary-300 {
-          background-color: var(--primary-300) !important;
-        }
-        .bg-primary-400 {
-          background-color: var(--primary-400) !important;
-        }
-        .bg-primary-500 {
-          background-color: var(--primary-500) !important;
-        }
-        .bg-primary-600 {
-          background-color: var(--primary-600) !important;
-        }
-        .bg-primary-700 {
-          background-color: var(--primary-700) !important;
-        }
-        .text-primary-50 {
-          color: var(--primary-50) !important;
-        }
-        .text-primary-100 {
-          color: var(--primary-100) !important;
-        }
-        .text-primary-200 {
-          color: var(--primary-200) !important;
-        }
-        .text-primary-300 {
-          color: var(--primary-300) !important;
-        }
-        .text-primary-400 {
-          color: var(--primary-400) !important;
-        }
-        .text-primary-500 {
-          color: var(--primary-500) !important;
-        }
-        .text-primary-600 {
-          color: var(--primary-600) !important;
-        }
-        .text-primary-700 {
-          color: var(--primary-700) !important;
-        }
-        .border-primary-500 {
-          border-color: var(--primary-500) !important;
-        }
-        .border-primary-600 {
-          border-color: var(--primary-600) !important;
-        }
-        .ring-primary-200 {
-          --tw-ring-color: var(--primary-200) !important;
-        }
-        .focus\\:ring-primary-200:focus {
-          --tw-ring-color: var(--primary-200) !important;
-        }
-        .focus\\:border-primary-500:focus {
-          border-color: var(--primary-500) !important;
-        }
-
-        /* Font size support */
-        [data-font-size="small"] {
-          font-size: 14px;
-        }
-        [data-font-size="medium"] {
-          font-size: 16px;
-        }
-        [data-font-size="large"] {
-          font-size: 18px;
-        }
-
-        /* Compact mode */
-        .compact .p-4 {
-          padding: 0.5rem !important;
-        }
-        .compact .p-6 {
-          padding: 0.75rem !important;
-        }
-        .compact .px-4 {
-          padding-left: 0.5rem !important;
-          padding-right: 0.5rem !important;
-        }
-        .compact .py-2 {
-          padding-top: 0.25rem !important;
-          padding-bottom: 0.25rem !important;
-        }
-        .compact .py-3 {
-          padding-top: 0.375rem !important;
-          padding-bottom: 0.375rem !important;
-        }
-        .compact .gap-4 {
-          gap: 0.5rem !important;
-        }
-        .compact .gap-6 {
-          gap: 0.75rem !important;
-        }
-        .compact .space-y-4 > * + * {
-          margin-top: 0.5rem !important;
-        }
-        .compact .space-y-6 > * + * {
-          margin-top: 0.75rem !important;
-        }
-        .compact .mb-4 {
-          margin-bottom: 0.5rem !important;
-        }
-        .compact .mb-6 {
-          margin-bottom: 0.75rem !important;
-        }
-        .compact .mt-4 {
-          margin-top: 0.5rem !important;
-        }
-        .compact .mt-6 {
-          margin-top: 0.75rem !important;
-        }
-        .compact .input-height {
-          height: 2.25rem !important;
-        }
-        .compact .h-10 {
-          height: 2.25rem !important;
-        }
-        .compact .min-h-\\[60vh\\] {
-          min-height: 40vh !important;
-        }
-
-        /* Card dark mode fix */
-        .dark .shadow-sm {
-          --tw-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.5) !important;
-        }
-        .dark .shadow {
-          --tw-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.5), 0 1px 2px -1px rgb(0 0 0 / 0.5) !important;
-        }
-
-        /* Toast dark mode */
-        .dark .toast-success {
-          background-color: #065f46 !important;
-          color: #f1f5f9 !important;
-        }
-        .dark .toast-error {
-          background-color: #991b1b !important;
-          color: #f1f5f9 !important;
-        }
-        .dark .toast-info {
-          background-color: #1e3a5f !important;
-          color: #f1f5f9 !important;
-        }
-
-        /* Button dark mode overrides */
-        .dark .bg-primary-600 {
-          background-color: var(--primary-600) !important;
-        }
-        .dark .bg-primary-600:hover {
-          background-color: var(--primary-700) !important;
-        }
-        .dark .text-white {
-          color: #f1f5f9 !important;
-        }
-        .dark .bg-slate-100 {
-          background-color: #334155 !important;
-        }
-        .dark .text-slate-700 {
-          color: #e2e8f0 !important;
-        }
-        .dark .hover\\:bg-slate-200:hover {
-          background-color: #475569 !important;
-        }
-
-        /* Select dropdown dark mode */
-        .dark select option {
-          background-color: #1e293b !important;
-          color: #f1f5f9 !important;
-        }
-
-        /* Scrollbar dark mode */
-        .dark ::-webkit-scrollbar {
-          background-color: #1e293b;
-        }
-        .dark ::-webkit-scrollbar-thumb {
-          background-color: #334155;
-        }
-        .dark ::-webkit-scrollbar-thumb:hover {
-          background-color: #475569;
-        }
-
-        /* Toggle switch dark mode */
-        .dark .bg-slate-300 {
-          background-color: #475569 !important;
-        }
-      `}</style>
-
       <ToastContainer toasts={toasts} onRemove={removeToast} />
 
-      <div className="space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-800 dark:text-slate-100">Settings</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            {userRole === 'admin'
-              ? 'Manage hospital information, system preferences, and your profile.'
-              : 'Manage your profile and personal preferences.'}
-          </p>
+      <div className="space-y-4 px-2 sm:px-0 max-w-full overflow-hidden">
+        <div className="flex items-start justify-between flex-wrap gap-2">
+          <div className="min-w-0">
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-800 dark:text-slate-100 truncate">Settings</h1>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 truncate">
+              {userRole === 'admin'
+                ? 'Manage hospital information, system preferences, and your profile.'
+                : 'Manage your profile and personal preferences.'}
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />}
+            onClick={handleRefresh}
+            disabled={refreshing}
+            className="shrink-0"
+          >
+            Refresh
+          </Button>
         </div>
 
-        <div className="flex flex-col lg:flex-row gap-6">
-          {/* Tab navigation */}
-          <Card padding="sm" className="lg:w-64 shrink-0 lg:sticky lg:top-6 self-start">
-            <nav className="flex lg:flex-col gap-1 overflow-x-auto lg:overflow-visible">
-              {availableTabs.map(tab => {
-                const Icon = tab.icon;
-                const isActive = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`flex items-center gap-3 px-4 py-2.5 rounded-card text-sm font-medium transition-all duration-200 whitespace-nowrap ${isActive
-                      ? 'bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300'
-                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-200'
-                      }`}
-                  >
-                    <Icon size={18} className={isActive ? 'text-primary-600 dark:text-primary-400' : 'text-slate-400 dark:text-slate-500'} />
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </nav>
-          </Card>
+        <div className="flex flex-col lg:flex-row gap-3 max-w-full overflow-hidden">
+          {/* Tab navigation - Horizontal scroll on mobile */}
+          <div className="lg:w-40 xl:w-44 shrink-0 overflow-x-auto lg:overflow-visible">
+            <Card padding="sm" className="lg:sticky lg:top-6">
+              <nav className="flex lg:flex-col gap-0.5 pb-1 lg:pb-0 min-w-max">
+                {availableTabs.map(tab => {
+                  const Icon = tab.icon;
+                  const isActive = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium transition-all duration-200 whitespace-nowrap ${isActive
+                        ? 'bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                    >
+                      <Icon size={13} className={isActive ? 'text-primary-600 dark:text-primary-400' : 'text-slate-400 dark:text-slate-500'} />
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+            </Card>
+          </div>
 
-          <div className="flex-1 min-w-0">
+          <div className="flex-1 min-w-0 max-w-full overflow-hidden">
             {/* Hospital Information */}
             {activeTab === 'hospital' && userRole === 'admin' && (
-              <Card padding="lg">
-                <div className="flex items-center gap-3 mb-6">
-                  <div className="p-2.5 rounded-card bg-primary-50 dark:bg-primary-900/30">
-                    <Building2 size={20} className="text-primary-600 dark:text-primary-400" />
-                  </div>
-                  <div>
-                    <h2 className="text-lg font-semibold text-slate-800 dark:text-slate-100">Hospital Information</h2>
-                    <p className="text-sm text-slate-500 dark:text-slate-400">Basic details about your hospital.</p>
-                  </div>
+              <Card padding="lg" className="overflow-hidden max-w-full">
+                <div className="flex items-center gap-2 mb-3">
+                  <Building2 size={16} className="text-primary-600 dark:text-primary-400 shrink-0" />
+                  <h2 className="text-base font-semibold text-slate-800 dark:text-slate-100 truncate">Hospital</h2>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="space-y-2">
                   <Field label="Hospital Name" htmlFor="hospital_name">
                     <input id="hospital_name" type="text" value={settings.hospital_name} onChange={e => setSettings(s => ({ ...s, hospital_name: e.target.value }))} placeholder="Subhan Care Hospital" className={INPUT_CLASS} />
                   </Field>
@@ -865,38 +792,31 @@ export default function SettingsPage() {
                   <Field label="Website" htmlFor="hospital_website">
                     <input id="hospital_website" type="url" value={settings.hospital_website ?? ''} onChange={e => setSettings(s => ({ ...s, hospital_website: e.target.value }))} placeholder="https://www.hospital.com" className={INPUT_CLASS} />
                   </Field>
-                  <div className="md:col-span-2">
-                    <Field label="Logo URL" htmlFor="logo_url" hint="Paste a URL to your hospital logo.">
-                      <input id="logo_url" type="url" value={settings.logo_url ?? ''} onChange={e => setSettings(s => ({ ...s, logo_url: e.target.value }))} placeholder="https://example.com/logo.png" className={INPUT_CLASS} />
-                    </Field>
-                  </div>
+                  <Field label="Logo URL" htmlFor="logo_url">
+                    <input id="logo_url" type="url" value={settings.logo_url ?? ''} onChange={e => setSettings(s => ({ ...s, logo_url: e.target.value }))} placeholder="https://example.com/logo.png" className={INPUT_CLASS} />
+                  </Field>
                 </div>
                 {settings.logo_url && (
-                  <div className="mt-4 flex items-center gap-3 p-3 rounded-card bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700">
-                    <img src={settings.logo_url} alt="Logo preview" className="h-12 w-12 rounded-card object-cover border border-slate-200 dark:border-slate-600" onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+                  <div className="mt-2 flex items-center gap-2 p-1.5 rounded-card bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700">
+                    <img src={settings.logo_url} alt="Logo preview" className="h-7 w-7 rounded-card object-cover border border-slate-200 dark:border-slate-600" onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }} />
                     <span className="text-xs text-slate-500 dark:text-slate-400">Logo preview</span>
                   </div>
                 )}
-                <div className="mt-6 flex justify-end">
-                  <Button variant="primary" icon={<Save size={16} />} loading={saving.hospital} onClick={handleSaveHospital}>Save Hospital Info</Button>
+                <div className="mt-3 flex justify-end">
+                  <Button variant="primary" icon={<Save size={14} />} loading={saving.hospital} onClick={handleSaveHospital}>Save</Button>
                 </div>
               </Card>
             )}
 
             {/* Profile */}
             {activeTab === 'profile' && (
-              <div className="space-y-6">
-                <Card padding="lg">
-                  <div className="flex items-center gap-3 mb-6">
-                    <div className="p-2.5 rounded-card bg-primary-50 dark:bg-primary-900/30">
-                      <User size={20} className="text-primary-600 dark:text-primary-400" />
-                    </div>
-                    <div>
-                      <h2 className="text-lg font-semibold text-slate-800 dark:text-slate-100">My Profile</h2>
-                      <p className="text-sm text-slate-500 dark:text-slate-400">Update your personal information.</p>
-                    </div>
+              <div className="space-y-3 max-w-full overflow-hidden">
+                <Card padding="lg" className="overflow-hidden max-w-full">
+                  <div className="flex items-center gap-2 mb-3">
+                    <User size={16} className="text-primary-600 dark:text-primary-400 shrink-0" />
+                    <h2 className="text-base font-semibold text-slate-800 dark:text-slate-100 truncate">Profile</h2>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  <div className="space-y-2">
                     <Field label="Full Name" htmlFor="full_name">
                       <input id="full_name" type="text" value={fullName} onChange={e => setFullName(e.target.value)} placeholder="Your full name" className={INPUT_CLASS} />
                     </Field>
@@ -914,47 +834,40 @@ export default function SettingsPage() {
                   </div>
 
                   {userRole === 'doctor' && doctorProfile && (
-                    <div className="mt-6 pt-6 border-t border-slate-100 dark:border-slate-700">
-                      <div className="flex items-center gap-2 mb-4">
-                        <Stethoscope size={18} className="text-primary-600 dark:text-primary-400" />
-                        <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300">Doctor Information</h3>
+                    <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-700">
+                      <div className="flex items-center gap-2 mb-2">
+                        <Stethoscope size={14} className="text-primary-600 dark:text-primary-400 shrink-0" />
+                        <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 truncate">Doctor Info</h3>
                       </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                      <div className="space-y-2">
                         <Field label="Specialization" htmlFor="specialization">
                           <input id="specialization" type="text" value={doctorProfile.specialization} onChange={e => setDoctorProfile(p => p ? { ...p, specialization: e.target.value } : p)} placeholder="e.g. Cardiology" className={INPUT_CLASS} />
                         </Field>
                         <Field label="License Number" htmlFor="license_number">
                           <input id="license_number" type="text" value={doctorProfile.licenseNumber} onChange={e => setDoctorProfile(p => p ? { ...p, licenseNumber: e.target.value } : p)} placeholder="e.g. PMC-12345" className={INPUT_CLASS} />
                         </Field>
-                        <Field label="Qualifications" htmlFor="qualifications" hint="Separate with commas">
+                        <Field label="Qualifications" htmlFor="qualifications">
                           <input id="qualifications" type="text" value={doctorProfile.qualifications} onChange={e => setDoctorProfile(p => p ? { ...p, qualifications: e.target.value } : p)} placeholder="MBBS, FCPS" className={INPUT_CLASS} />
                         </Field>
                         <Field label="Consultation Fee (PKR)" htmlFor="consultation_fee">
                           <input id="consultation_fee" type="number" min={0} value={doctorProfile.consultationFee} onChange={e => setDoctorProfile(p => p ? { ...p, consultationFee: e.target.value } : p)} className={INPUT_CLASS} />
                         </Field>
-                        <div className="md:col-span-2">
-                          <Toggle label="Available for appointments" checked={doctorProfile.isAvailable} onChange={val => setDoctorProfile(p => p ? { ...p, isAvailable: val } : p)} />
-                        </div>
+                        <Toggle label="Available for appointments" checked={doctorProfile.isAvailable} onChange={val => setDoctorProfile(p => p ? { ...p, isAvailable: val } : p)} />
                       </div>
                     </div>
                   )}
 
-                  <div className="mt-6 flex justify-end">
-                    <Button variant="primary" icon={<Save size={16} />} loading={saving.profile} onClick={handleSaveProfile}>Save Profile</Button>
+                  <div className="mt-3 flex justify-end">
+                    <Button variant="primary" icon={<Save size={14} />} loading={saving.profile} onClick={handleSaveProfile}>Save</Button>
                   </div>
                 </Card>
 
-                <Card padding="lg">
-                  <div className="flex items-center gap-3 mb-6">
-                    <div className="p-2.5 rounded-card bg-primary-50 dark:bg-primary-900/30">
-                      <Lock size={20} className="text-primary-600 dark:text-primary-400" />
-                    </div>
-                    <div>
-                      <h2 className="text-lg font-semibold text-slate-800 dark:text-slate-100">Change Password</h2>
-                      <p className="text-sm text-slate-500 dark:text-slate-400">Choose a strong password (min 6 characters).</p>
-                    </div>
+                <Card padding="lg" className="overflow-hidden max-w-full">
+                  <div className="flex items-center gap-2 mb-3">
+                    <Lock size={16} className="text-primary-600 dark:text-primary-400 shrink-0" />
+                    <h2 className="text-base font-semibold text-slate-800 dark:text-slate-100 truncate">Password</h2>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  <div className="space-y-2">
                     <Field label="New Password" htmlFor="new_password">
                       <input id="new_password" type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} placeholder="••••••••" className={INPUT_CLASS} />
                     </Field>
@@ -962,27 +875,22 @@ export default function SettingsPage() {
                       <input id="confirm_password" type="password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} placeholder="••••••••" className={INPUT_CLASS} />
                     </Field>
                   </div>
-                  {passwordError && <p className="mt-3 text-xs text-danger-500 font-medium">{passwordError}</p>}
-                  <div className="mt-6 flex justify-end">
-                    <Button variant="primary" icon={<Lock size={16} />} loading={saving.password} onClick={handleChangePassword} disabled={!newPassword || !confirmPassword}>Change Password</Button>
+                  {passwordError && <p className="text-xs text-red-500 dark:text-red-400 font-medium">{passwordError}</p>}
+                  <div className="mt-3 flex justify-end">
+                    <Button variant="primary" icon={<Lock size={14} />} loading={saving.password} onClick={handleChangePassword} disabled={!newPassword || !confirmPassword}>Change</Button>
                   </div>
                 </Card>
               </div>
             )}
 
-            {/* Preferences */}
+            {/* System Preferences */}
             {activeTab === 'preferences' && userRole === 'admin' && (
-              <Card padding="lg">
-                <div className="flex items-center gap-3 mb-6">
-                  <div className="p-2.5 rounded-card bg-primary-50 dark:bg-primary-900/30">
-                    <Sliders size={20} className="text-primary-600 dark:text-primary-400" />
-                  </div>
-                  <div>
-                    <h2 className="text-lg font-semibold text-slate-800 dark:text-slate-100">System Preferences</h2>
-                    <p className="text-sm text-slate-500 dark:text-slate-400">Configure defaults for currency, scheduling, and alerts.</p>
-                  </div>
+              <Card padding="lg" className="overflow-hidden max-w-full">
+                <div className="flex items-center gap-2 mb-3">
+                  <Sliders size={16} className="text-primary-600 dark:text-primary-400 shrink-0" />
+                  <h2 className="text-base font-semibold text-slate-800 dark:text-slate-100 truncate">System</h2>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="space-y-2">
                   <Field label="Currency" htmlFor="currency">
                     <select id="currency" value={settings.currency} onChange={e => setSettings(s => ({ ...s, currency: e.target.value }))} className={INPUT_CLASS}>
                       {CURRENCIES.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
@@ -993,85 +901,126 @@ export default function SettingsPage() {
                       {TIMEZONES.map(tz => <option key={tz.value} value={tz.value}>{tz.label}</option>)}
                     </select>
                   </Field>
-                  <Field label="Appointment Slot Duration" htmlFor="slot_duration" hint="Default length for each slot.">
+                  <Field label="Slot Duration" htmlFor="slot_duration">
                     <select id="slot_duration" value={settings.appointment_slot_duration} onChange={e => setSettings(s => ({ ...s, appointment_slot_duration: Number(e.target.value) }))} className={INPUT_CLASS}>
-                      {SLOT_DURATIONS.map(d => <option key={d} value={d}>{d} minutes</option>)}
+                      {SLOT_DURATIONS.map(d => <option key={d} value={d}>{d} min</option>)}
                     </select>
                   </Field>
-                  <Field label="Low Stock Threshold" htmlFor="low_stock" hint="Alert when inventory falls to this level.">
+                  <Field label="Low Stock Threshold" htmlFor="low_stock">
                     <input id="low_stock" type="number" min={0} value={settings.low_stock_threshold} onChange={e => setSettings(s => ({ ...s, low_stock_threshold: Number(e.target.value) }))} className={INPUT_CLASS} />
                   </Field>
-                  <Field label="Expiry Alert Days" htmlFor="expiry_days" hint="Alert before items expire.">
+                  <Field label="Expiry Alert Days" htmlFor="expiry_days">
                     <input id="expiry_days" type="number" min={0} value={settings.expiry_alert_days} onChange={e => setSettings(s => ({ ...s, expiry_alert_days: Number(e.target.value) }))} className={INPUT_CLASS} />
                   </Field>
                 </div>
-                <div className="mt-6 flex justify-end">
-                  <Button variant="primary" icon={<Save size={16} />} loading={saving.preferences} onClick={handleSavePreferences}>Save Preferences</Button>
+                <div className="mt-3 flex justify-end">
+                  <Button variant="primary" icon={<Save size={14} />} loading={saving.preferences} onClick={handleSavePreferences}>Save</Button>
                 </div>
               </Card>
             )}
 
             {/* Notifications */}
             {activeTab === 'notifications' && (
-              <Card padding="lg">
-                <div className="flex items-center gap-3 mb-6">
-                  <div className="p-2.5 rounded-card bg-primary-50 dark:bg-primary-900/30">
-                    <Bell size={20} className="text-primary-600 dark:text-primary-400" />
-                  </div>
-                  <div>
-                    <h2 className="text-lg font-semibold text-slate-800 dark:text-slate-100">Notification Preferences</h2>
-                    <p className="text-sm text-slate-500 dark:text-slate-400">Choose how you want to receive notifications.</p>
-                  </div>
+              <Card padding="lg" className="overflow-hidden max-w-full">
+                <div className="flex items-center gap-2 mb-3">
+                  <Bell size={16} className="text-primary-600 dark:text-primary-400 shrink-0" />
+                  <h2 className="text-base font-semibold text-slate-800 dark:text-slate-100 truncate">Notifications</h2>
                 </div>
-                <div className="divide-y divide-slate-100 dark:divide-slate-700">
-                  {userRole === 'admin' && (
-                    <>
-                      <Toggle label="Email Notifications" description="Receive notifications via email." checked={settings.enable_email_notifications} onChange={val => setSettings(s => ({ ...s, enable_email_notifications: val }))} />
-                      <Toggle label="SMS Notifications" description="Receive notifications via SMS." checked={settings.enable_sms_notifications} onChange={val => setSettings(s => ({ ...s, enable_sms_notifications: val }))} />
-                    </>
-                  )}
-                  {userRole !== 'admin' && (
-                    <p className="text-sm text-slate-500 dark:text-slate-400 py-4">Notification preferences are managed by your administrator. You will receive notifications for events relevant to your role.</p>
-                  )}
-                </div>
+
                 {userRole === 'admin' && (
-                  <div className="mt-6 flex justify-end">
-                    <Button variant="primary" icon={<Save size={16} />} loading={saving.notifications} onClick={handleSaveNotifications}>Save Notification Settings</Button>
+                  <div className="mb-3 pb-3 border-b border-slate-100 dark:border-slate-700">
+                    <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Delivery Channels</h3>
+                    <Toggle
+                      label="Email Notifications"
+                      description="Receive notifications via email."
+                      checked={settings.enable_email_notifications}
+                      onChange={val => setSettings(s => ({ ...s, enable_email_notifications: val }))}
+                    />
+                    <Toggle
+                      label="SMS Notifications"
+                      description="Receive notifications via SMS."
+                      checked={settings.enable_sms_notifications}
+                      onChange={val => setSettings(s => ({ ...s, enable_sms_notifications: val }))}
+                    />
                   </div>
                 )}
+
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Events</h3>
+                  {userRole !== 'admin' && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">Managed by your administrator</p>
+                  )}
+
+                  {notificationLoading ? (
+                    <div className="flex items-center justify-center py-6">
+                      <Loader2 size={20} className="animate-spin text-primary-600 dark:text-primary-400" />
+                      <span className="ml-2 text-sm text-slate-500 dark:text-slate-400">Loading...</span>
+                    </div>
+                  ) : availableNotifications.length === 0 ? (
+                    <p className="text-sm text-slate-500 dark:text-slate-400 py-3">
+                      No notification options available for your role.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-700">
+                      {availableNotifications.map(opt => {
+                        const isChecked = notificationPrefs[opt.id] ?? true;
+                        const isDisabled = userRole !== 'admin';
+                        return (
+                          <NotificationItem
+                            key={opt.id}
+                            label={opt.label}
+                            description={opt.description}
+                            icon={opt.icon}
+                            checked={isChecked}
+                            onChange={(val) => updateNotificationPreference(opt.id, val)}
+                            disabled={isDisabled}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-3 flex justify-end">
+                  <Button
+                    variant="primary"
+                    icon={<Save size={14} />}
+                    loading={saving.notifications}
+                    onClick={handleSaveNotifications}
+                  >
+                    Save
+                  </Button>
+                </div>
               </Card>
             )}
 
-            {/* Appearance */}
+            {/* Appearance - Properly placed inside tab */}
             {activeTab === 'appearance' && (
-              <Card padding="lg">
-                <div className="flex items-center gap-3 mb-6">
-                  <div className="p-2.5 rounded-card bg-primary-50 dark:bg-primary-900/30">
-                    <Palette size={20} className="text-primary-600 dark:text-primary-400" />
-                  </div>
-                  <div>
-                    <h2 className="text-lg font-semibold text-slate-800 dark:text-slate-100">Appearance</h2>
-                    <p className="text-sm text-slate-500 dark:text-slate-400">Personalize how the dashboard looks. Changes apply instantly.</p>
-                  </div>
+              <Card padding="lg" className="overflow-hidden max-w-full">
+                <div className="flex items-center gap-2 mb-3">
+                  <Palette size={16} className="text-primary-600 dark:text-primary-400 shrink-0" />
+                  <h2 className="text-base font-semibold text-slate-800 dark:text-slate-100 truncate">Appearance</h2>
                 </div>
 
-                <div className="mb-6 p-4 rounded-card bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                  <div className="flex items-center gap-3">
-                    <ThemeIcon size={24} className="text-primary-600 dark:text-primary-400" />
-                    <div>
-                      <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                        Current Theme: <span className="text-primary-600 dark:text-primary-400 capitalize">{theme}</span>
+                {/* Current Theme Status */}
+                <div className="mb-3 p-1.5 rounded-card bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                  <div className="flex items-center gap-2">
+                    <ThemeIcon size={14} className="text-primary-600 dark:text-primary-400 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-medium text-slate-700 dark:text-slate-300 truncate">
+                        Theme: <span className="text-primary-600 dark:text-primary-400 capitalize">{theme}</span>
                       </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Primary Color: <span className="capitalize">{primaryColor}</span> • Font Size: <span className="capitalize">{fontSize}</span> • {compactMode ? 'Compact Mode: ON' : 'Compact Mode: OFF'}
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        Color: <span className="capitalize">{primaryColor}</span> • Font: <span className="capitalize">{fontSize}</span>
                       </p>
                     </div>
                   </div>
                 </div>
 
-                <div className="mb-6">
-                  <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-3">Theme</h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                {/* Theme */}
+                <div className="mb-3">
+                  <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Theme</h3>
+                  <div className="grid grid-cols-3 gap-1">
                     {THEMES.map(t => {
                       const Icon = t.icon;
                       const isActive = theme === t.value;
@@ -1080,66 +1029,58 @@ export default function SettingsPage() {
                           key={t.value}
                           type="button"
                           onClick={() => setTheme(t.value)}
-                          className={`flex flex-col items-center gap-3 p-5 rounded-card border-2 transition-all duration-200 ${isActive
+                          className={`flex flex-col items-center gap-0.5 p-1.5 rounded-card border-2 transition-all ${isActive
                             ? 'border-primary-600 bg-primary-50 dark:bg-primary-900/30'
                             : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
                             }`}
                         >
-                          <div className={`p-3 rounded-card ${isActive
+                          <div className={`p-0.5 rounded-card ${isActive
                             ? 'bg-primary-100 dark:bg-primary-800'
                             : 'bg-slate-100 dark:bg-slate-700'
                             }`}>
-                            <Icon size={24} className={isActive ? 'text-primary-600 dark:text-primary-400' : 'text-slate-500 dark:text-slate-400'} />
+                            <Icon size={12} className={isActive ? 'text-primary-600 dark:text-primary-400' : 'text-slate-500 dark:text-slate-400'} />
                           </div>
-                          <span className={`text-sm font-medium ${isActive
+                          <span className={`text-[10px] font-medium ${isActive
                             ? 'text-primary-700 dark:text-primary-300'
                             : 'text-slate-600 dark:text-slate-400'
                             }`}>{t.label}</span>
-                          {isActive && (
-                            <div className="flex items-center gap-1 text-xs text-primary-600 dark:text-primary-400 font-medium">
-                              <Check size={14} />Active
-                            </div>
-                          )}
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
-                <div className="mb-6">
-                  <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-3 flex items-center gap-2">
-                    <Palette size={16} /> Primary Color
-                  </h3>
-                  <div className="flex flex-wrap gap-3">
+                {/* Primary Color */}
+                <div className="mb-3">
+                  <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Primary Color</h3>
+                  <div className="flex flex-wrap gap-1">
                     {PRIMARY_COLORS.map(c => (
                       <button
                         key={c.value}
                         type="button"
                         onClick={() => setPrimaryColor(c.value)}
-                        className={`flex items-center gap-2 px-4 py-2 rounded-card border-2 transition-all ${primaryColor === c.value
+                        className={`flex items-center gap-1 px-1.5 py-0.5 rounded-card border-2 transition-all ${primaryColor === c.value
                           ? 'border-slate-800 dark:border-slate-200'
                           : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
                           }`}
                       >
-                        <span className="w-5 h-5 rounded-full" style={{ backgroundColor: c.color }} />
-                        <span className="text-sm font-medium text-slate-700 dark:text-slate-300">{c.label}</span>
-                        {primaryColor === c.value && <Check size={14} className="text-slate-800 dark:text-slate-200" />}
+                        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
+                        <span className="text-[10px] font-medium text-slate-700 dark:text-slate-300 hidden sm:inline">{c.label}</span>
                       </button>
                     ))}
                   </div>
                 </div>
 
-                <div className="mb-6">
-                  <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-3 flex items-center gap-2">
-                    <Type size={16} /> Font Size
-                  </h3>
-                  <div className="flex flex-wrap gap-3">
+                {/* Font Size */}
+                <div className="mb-3">
+                  <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Font Size</h3>
+                  <div className="flex flex-wrap gap-1">
                     {FONT_SIZES.map(f => (
                       <button
                         key={f.value}
                         type="button"
                         onClick={() => setFontSize(f.value)}
-                        className={`px-4 py-2 rounded-card border-2 text-sm font-medium transition-all ${fontSize === f.value
+                        className={`px-2 py-0.5 rounded-card border-2 text-xs font-medium transition-all ${fontSize === f.value
                           ? 'border-primary-600 bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300'
                           : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 text-slate-600 dark:text-slate-400'
                           }`}
@@ -1148,25 +1089,21 @@ export default function SettingsPage() {
                       </button>
                     ))}
                   </div>
-                  <div className="mt-3 p-3 rounded-card bg-slate-50 dark:bg-slate-800">
-                    <p className="text-sm text-slate-600 dark:text-slate-400">
-                      Preview: <span className="font-medium">This is how text will look</span>
-                    </p>
-                  </div>
                 </div>
 
-                <div className="mb-6">
+                {/* Compact Mode */}
+                <div className="mb-3">
                   <Toggle
                     label="Compact Mode"
-                    description="Reduce padding and spacing for a denser layout."
+                    description="Reduce padding for denser layout"
                     checked={compactMode}
                     onChange={setCompactMode}
                   />
                 </div>
 
-                <div className="mt-6 flex justify-end">
-                  <Button variant="primary" icon={<Save size={16} />} onClick={handleSaveAppearance}>
-                    Save Appearance
+                <div className="mt-2 flex justify-end">
+                  <Button variant="primary" icon={<Save size={14} />} onClick={handleSaveAppearance}>
+                    Save
                   </Button>
                 </div>
               </Card>

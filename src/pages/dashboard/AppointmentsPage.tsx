@@ -1,3 +1,5 @@
+// src/pages/dashboard/AppointmentsPage.tsx
+
 import { useState, useEffect } from 'react';
 import {
   Calendar as CalendarIcon,
@@ -36,6 +38,7 @@ import {
 } from '../../services/hospitalService';
 import { getPatients } from '../../services/hospitalService';
 import { getDoctors } from '../../services/hospitalService';
+import { handleApiError } from '../../services/apiErrorHandler';
 import type { Appointment, Patient, Doctor, AppointmentStatus, AppointmentType } from '../../types';
 import { getErrorMessage } from '../../utils';
 
@@ -71,6 +74,8 @@ export default function AppointmentsPage() {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Calendar view state
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -115,22 +120,33 @@ export default function AppointmentsPage() {
   const confirmedAppointments = appointments.filter(a => a.status === 'confirmed').length;
   const pendingAppointments = appointments.filter(a => a.status === 'scheduled' || a.status === 'in_progress').length;
 
-  // Fetch data
-  const fetchData = async () => {
-    try {
+  // Fetch data with error handling
+  const fetchData = async (showLoading = true) => {
+    if (showLoading) {
       setLoading(true);
+    } else {
+      setRefreshing(true);
+    }
+    setError(null);
+
+    try {
       const [appointmentsData, patientsData, doctorsData] = await Promise.all([
         getAppointments({ startDate: getMonthStart(currentDate), endDate: getMonthEnd(currentDate) }),
         getPatients({ isActive: true }),
         getDoctors({ isAvailable: true }),
       ]);
-      setAppointments(appointmentsData);
+      setAppointments(appointmentsData || []);
       setPatients(patientsData.data || []);
       setDoctors(doctorsData || []);
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to load data');
+    } catch (err: any) {
+      const handled = handleApiError(err, 'AppointmentsPage');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to load data');
+        addToast('error', 'Failed to load appointments');
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -265,7 +281,7 @@ export default function AppointmentsPage() {
     setShowModal(true);
   };
 
-  // ========== RESCHEDULE HANDLER ==========
+  // Reschedule handler
   const handleOpenReschedule = (appointment: Appointment) => {
     setSelectedAppointment(appointment);
     setRescheduleData({
@@ -316,7 +332,7 @@ export default function AppointmentsPage() {
       }
 
       // Update appointment
-      const { error } = await supabase
+      const { error: updateError } = await supabase
         .from('appointments')
         .update({
           appointment_date: rescheduleData.appointment_date,
@@ -326,13 +342,19 @@ export default function AppointmentsPage() {
         })
         .eq('id', selectedAppointment.id);
 
-      if (error) throw error;
+      if (updateError) {
+        const handled = handleApiError(updateError, 'rescheduleAppointment');
+        if (!handled) throw updateError;
+      }
 
       addToast('success', 'Appointment rescheduled successfully!');
       handleCloseModal();
-      fetchData();
-    } catch (err) {
-      addToast('error', getErrorMessage(err, 'Failed to reschedule appointment'));
+      fetchData(false);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'rescheduleAppointment');
+      if (!handled) {
+        addToast('error', getErrorMessage(err, 'Failed to reschedule appointment'));
+      }
     } finally {
       setFormLoading(false);
     }
@@ -354,68 +376,83 @@ export default function AppointmentsPage() {
     return `${String(endHours).padStart(2, '0')}:${String(endMins).padStart(2, '0')}`;
   }
 
-  // ---- Delete Appointment Handler -------------------------
+  // Delete Appointment Handler
   const handleDeleteAppointment = async (appointmentId: string) => {
     try {
       setFormLoading(true);
 
-      const { error } = await supabase
+      const { error: deleteError } = await supabase
         .from('appointments')
         .delete()
         .eq('id', appointmentId);
 
-      if (error) throw error;
+      if (deleteError) {
+        const handled = handleApiError(deleteError, 'deleteAppointment');
+        if (!handled) throw deleteError;
+      }
 
       addToast('success', 'Appointment deleted successfully!');
       setDeleteConfirm(null);
-      fetchData();
-    } catch (err) {
-      addToast('error', getErrorMessage(err, 'Failed to delete appointment'));
+      fetchData(false);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'deleteAppointment');
+      if (!handled) {
+        addToast('error', getErrorMessage(err, 'Failed to delete appointment'));
+      }
     } finally {
       setFormLoading(false);
     }
   };
 
-  // ---- Toggle Status Handler --------------------
+  // Toggle Status Handler
   const handleToggleStatus = async (appointment: Appointment) => {
     try {
       const newStatus = appointment.status === 'cancelled' ? 'confirmed' : 'cancelled';
       await updateAppointmentStatus(appointment.id, newStatus);
       addToast('success', `Appointment ${STATUS_LABELS[newStatus].toLowerCase()}`);
-      fetchData();
+      fetchData(false);
       if (modalMode === 'view') {
         setSelectedAppointment(prev => prev ? { ...prev, status: newStatus } : null);
       }
-    } catch (err) {
-      addToast('error', getErrorMessage(err, 'Failed to update status'));
+    } catch (err: any) {
+      const handled = handleApiError(err, 'toggleStatus');
+      if (!handled) {
+        addToast('error', getErrorMessage(err, 'Failed to update status'));
+      }
     }
   };
 
-  // ---- Confirm Appointment Handler ----------------------------------------
+  // Confirm Appointment Handler
   const handleConfirmAppointment = async (appointment: Appointment) => {
     try {
       await updateAppointmentStatus(appointment.id, 'confirmed');
       addToast('success', 'Appointment confirmed successfully');
-      fetchData();
+      fetchData(false);
       if (modalMode === 'view') {
         setSelectedAppointment(prev => prev ? { ...prev, status: 'confirmed' } : null);
       }
-    } catch (err) {
-      addToast('error', getErrorMessage(err, 'Failed to confirm appointment'));
+    } catch (err: any) {
+      const handled = handleApiError(err, 'confirmAppointment');
+      if (!handled) {
+        addToast('error', getErrorMessage(err, 'Failed to confirm appointment'));
+      }
     }
   };
 
-  // ---- Cancel Appointment Handler -----------------------------------------
+  // Cancel Appointment Handler
   const handleCancelAppointment = async (appointment: Appointment) => {
     try {
       await updateAppointmentStatus(appointment.id, 'cancelled');
       addToast('success', 'Appointment cancelled successfully');
-      fetchData();
+      fetchData(false);
       if (modalMode === 'view') {
         setSelectedAppointment(prev => prev ? { ...prev, status: 'cancelled' } : null);
       }
-    } catch (err) {
-      addToast('error', getErrorMessage(err, 'Failed to cancel appointment'));
+    } catch (err: any) {
+      const handled = handleApiError(err, 'cancelAppointment');
+      if (!handled) {
+        addToast('error', getErrorMessage(err, 'Failed to cancel appointment'));
+      }
     }
   };
 
@@ -467,8 +504,11 @@ export default function AppointmentsPage() {
         setFormErrors(errors);
         return false;
       }
-    } catch (err) {
-      console.error('Error checking availability:', err);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'checkAvailability');
+      if (!handled) {
+        console.error('Error checking availability:', err);
+      }
     }
 
     return true;
@@ -492,9 +532,12 @@ export default function AppointmentsPage() {
       }
 
       handleCloseModal();
-      fetchData();
-    } catch (err) {
-      addToast('error', getErrorMessage(err, 'Failed to save appointment'));
+      fetchData(false);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'saveAppointment');
+      if (!handled) {
+        addToast('error', getErrorMessage(err, 'Failed to save appointment'));
+      }
     } finally {
       setFormLoading(false);
     }
@@ -505,12 +548,15 @@ export default function AppointmentsPage() {
     try {
       await updateAppointmentStatus(appointment.id, newStatus);
       addToast('success', `Appointment ${STATUS_LABELS[newStatus].toLowerCase()}`);
-      fetchData();
+      fetchData(false);
       if (modalMode === 'view') {
         setSelectedAppointment(prev => prev ? { ...prev, status: newStatus } : null);
       }
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to update status');
+    } catch (err: any) {
+      const handled = handleApiError(err, 'statusChange');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to update status');
+      }
     }
   };
 
@@ -522,6 +568,52 @@ export default function AppointmentsPage() {
     if (!doctor) return 'Unknown';
     return doctor.full_name || doctor.specialization || 'Unknown';
   };
+
+  // Loading state
+  if (loading && !refreshing) {
+    return (
+      <div className="flex items-center justify-center h-[60vh]">
+        <div className="flex flex-col items-center gap-3">
+          <Loader2 size={32} className="text-primary-600 animate-spin" />
+          <p className="text-slate-500 text-sm">Loading appointments...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Error state
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center h-[60vh] gap-6 p-8">
+        <div className="text-center max-w-md">
+          <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+            <AlertCircle size={40} className="text-red-500" />
+          </div>
+          <h3 className="text-xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+            Something Went Wrong
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            {error}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button
+              variant="primary"
+              icon={<RefreshCw size={16} />}
+              onClick={() => fetchData(false)}
+            >
+              Try Again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => window.location.href = '/dashboard'}
+            >
+              Go to Dashboard
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -538,9 +630,20 @@ export default function AppointmentsPage() {
             Schedule and manage patient appointments
           </p>
         </div>
-        <Button icon={<Plus size={16} />} onClick={() => handleOpenCreate()}>
-          Book Appointment
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />}
+            onClick={() => fetchData(false)}
+            disabled={refreshing}
+          >
+            Refresh
+          </Button>
+          <Button icon={<Plus size={16} />} onClick={() => handleOpenCreate()}>
+            Book Appointment
+          </Button>
+        </div>
       </div>
 
       {/* Statistics Cards - All Different Colors */}
@@ -652,18 +755,10 @@ export default function AppointmentsPage() {
             List
           </button>
         </div>
-
-        <Button variant="ghost" size="sm" icon={<RefreshCw size={14} />} onClick={fetchData}>
-          Refresh
-        </Button>
       </Card>
 
       {/* Calendar View */}
-      {loading ? (
-        <div className="flex items-center justify-center py-16">
-          <Loader2 size={32} className="text-primary-600 animate-spin" />
-        </div>
-      ) : viewMode === 'calendar' ? (
+      {viewMode === 'calendar' ? (
         <Card padding="none" className="overflow-hidden">
           <div className="grid grid-cols-7 border-b border-slate-100 bg-slate-50/50">
             {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(day => (

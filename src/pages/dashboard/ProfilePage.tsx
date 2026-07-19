@@ -1,3 +1,5 @@
+// src/pages/dashboard/ProfilePage.tsx
+
 import { useState, useEffect, useCallback } from 'react';
 import {
   User,
@@ -13,9 +15,12 @@ import {
   Receipt,
   CheckCircle,
   XCircle,
+  RefreshCw,
+  AlertCircle,
 } from 'lucide-react';
 import { supabase } from '../../services/supabase';
 import { getDoctorByProfileId, updateDoctor } from '../../services/hospitalService';
+import { handleApiError } from '../../services/apiErrorHandler';
 import { useAuth } from '../../hooks/useAuth';
 import Card from '../../components/Card';
 import Button from '../../components/Button';
@@ -47,6 +52,8 @@ export default function ProfilePage() {
   const RoleIcon = ROLE_ICONS[userRole] ?? User;
 
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [fullName, setFullName] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -62,8 +69,15 @@ export default function ProfilePage() {
     isAvailable: boolean;
   } | null>(null);
 
-  const loadProfile = useCallback(async () => {
-    setLoading(true);
+  // Load profile with error handling
+  const loadProfile = useCallback(async (showLoading = true) => {
+    if (showLoading) {
+      setLoading(true);
+    } else {
+      setRefreshing(true);
+    }
+    setError(null);
+
     try {
       setFullName(profile?.full_name ?? '');
 
@@ -79,22 +93,38 @@ export default function ProfilePage() {
           });
         }
       }
-    } catch (err) {
-      addToast('error', 'Failed to load profile.');
+    } catch (err: any) {
+      const handled = handleApiError(err, 'ProfilePage');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to load profile');
+        addToast('error', 'Failed to load profile.');
+      }
       console.error(err);
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, [userRole, profile?.id, profile?.full_name, addToast]);
 
   useEffect(() => { loadProfile(); }, [loadProfile]);
 
+  // Handle refresh
+  const handleRefresh = () => {
+    loadProfile(false);
+  };
+
+  // Save profile with error handling
   async function handleSaveProfile() {
     if (!profile?.id) { addToast('error', 'Unable to identify user.'); return; }
     setSaving(true);
+    setError(null);
+
     try {
-      const { error } = await supabase.from('profiles').update({ full_name: fullName }).eq('id', profile.id);
-      if (error) throw error;
+      const { error: updateError } = await supabase.from('profiles').update({ full_name: fullName }).eq('id', profile.id);
+      if (updateError) {
+        const handled = handleApiError(updateError, 'updateProfile');
+        if (!handled) throw updateError;
+      }
 
       if (userRole === 'doctor' && doctorData) {
         const doc = await getDoctorByProfileId(profile.id);
@@ -112,39 +142,88 @@ export default function ProfilePage() {
       }
 
       addToast('success', 'Profile updated successfully.');
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to update profile.');
+    } catch (err: any) {
+      const handled = handleApiError(err, 'handleSaveProfile');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to update profile.');
+        addToast('error', err instanceof Error ? err.message : 'Failed to update profile.');
+      }
       console.error(err);
     } finally {
       setSaving(false);
     }
   }
 
+  // Change password with error handling
   async function handleChangePassword() {
     setPasswordError('');
     if (newPassword.length < 6) { setPasswordError('Password must be at least 6 characters.'); return; }
     if (newPassword !== confirmPassword) { setPasswordError('Passwords do not match.'); return; }
     setSaving(true);
+    setError(null);
+
     try {
-      const { error } = await supabase.auth.updateUser({ password: newPassword });
-      if (error) throw error;
+      const { error: passError } = await supabase.auth.updateUser({ password: newPassword });
+      if (passError) {
+        const handled = handleApiError(passError, 'changePassword');
+        if (!handled) throw passError;
+      }
       addToast('success', 'Password changed successfully.');
       setNewPassword('');
       setConfirmPassword('');
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to change password.');
+    } catch (err: any) {
+      const handled = handleApiError(err, 'changePassword');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to change password.');
+        addToast('error', err instanceof Error ? err.message : 'Failed to change password.');
+      }
       console.error(err);
     } finally {
       setSaving(false);
     }
   }
 
-  if (loading) {
+  // Loading state
+  if (loading && !refreshing) {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
         <div className="flex flex-col items-center gap-3">
           <Loader2 size={40} className="animate-spin text-primary-600" />
           <p className="text-sm text-slate-500 font-medium">Loading profile…</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Error state
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[60vh] gap-6 p-8">
+        <div className="text-center max-w-md">
+          <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+            <AlertCircle size={40} className="text-red-500" />
+          </div>
+          <h3 className="text-xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+            Something Went Wrong
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            {error}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button
+              variant="primary"
+              icon={<RefreshCw size={16} />}
+              onClick={handleRefresh}
+            >
+              Try Again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => window.location.href = '/dashboard'}
+            >
+              Go to Dashboard
+            </Button>
+          </div>
         </div>
       </div>
     );
@@ -157,9 +236,21 @@ export default function ProfilePage() {
     <div className="space-y-6">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
 
-      <div>
-        <h1 className="text-2xl font-bold text-slate-800">My Profile</h1>
-        <p className="text-sm text-slate-500 mt-1">View and update your personal information.</p>
+      {/* Header */}
+      <div className="flex items-start justify-between flex-wrap gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-800">My Profile</h1>
+          <p className="text-sm text-slate-500 mt-1">View and update your personal information.</p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          icon={<RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />}
+          onClick={handleRefresh}
+          disabled={refreshing}
+        >
+          Refresh
+        </Button>
       </div>
 
       {/* Profile header card */}
@@ -171,7 +262,7 @@ export default function ProfilePage() {
           <div className="flex-1 min-w-0">
             <h2 className="text-xl font-bold text-slate-800 truncate">{fullName || 'Unknown'}</h2>
             <p className="text-sm text-slate-500 truncate">{user?.email}</p>
-            <div className="flex items-center gap-2 mt-2">
+            <div className="flex items-center gap-2 mt-2 flex-wrap">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-primary-50 text-primary-700 text-xs font-semibold rounded-full">
                 <RoleIcon size={12} />
                 {ROLE_LABELS[userRole] || userRole}

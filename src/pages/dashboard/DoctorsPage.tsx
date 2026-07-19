@@ -1,3 +1,5 @@
+// src/pages/dashboard/DoctorsPage.tsx
+
 import { useState, useEffect } from 'react';
 import {
   UserCheck,
@@ -31,6 +33,7 @@ import {
   updateDoctor,
   getDoctorSpecializations,
 } from '../../services/hospitalService';
+import { handleApiError } from '../../services/apiErrorHandler';
 import type { Doctor } from '../../types';
 import { getErrorMessage } from '../../utils';
 
@@ -50,6 +53,8 @@ export default function DoctorsPage() {
   // State
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'available' | 'unavailable'>('all');
   const [specializationFilter, setSpecializationFilter] = useState('all');
@@ -79,30 +84,44 @@ export default function DoctorsPage() {
   // Delete confirmation state
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
 
-  // Fetch doctors
-  const fetchDoctors = async () => {
-    try {
+  // Fetch doctors with error handling
+  const fetchDoctors = async (showLoading = true) => {
+    if (showLoading) {
       setLoading(true);
+    } else {
+      setRefreshing(true);
+    }
+    setError(null);
+
+    try {
       const data = await getDoctors({
         search: searchQuery,
         isAvailable: statusFilter === 'all' ? undefined : statusFilter === 'available',
         specialization: specializationFilter === 'all' ? undefined : specializationFilter,
       });
-      setDoctors(data);
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to load doctors');
+      setDoctors(data || []);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'DoctorsPage');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to load doctors');
+        addToast('error', 'Failed to load doctors');
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
-  // Fetch specializations
+  // Fetch specializations with error handling
   const fetchSpecializations = async () => {
     try {
       const data = await getDoctorSpecializations();
-      setSpecializations(data);
-    } catch (err) {
-      console.error('Failed to load specializations:', err);
+      setSpecializations(data || []);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'fetchSpecializations');
+      if (!handled) {
+        console.error('Failed to load specializations:', err);
+      }
     }
   };
 
@@ -110,6 +129,16 @@ export default function DoctorsPage() {
     fetchDoctors();
     fetchSpecializations();
   }, [searchQuery, statusFilter, specializationFilter]);
+
+  // Reset to first page when filters change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, statusFilter, specializationFilter]);
+
+  // Handle refresh
+  const handleRefresh = () => {
+    fetchDoctors(false);
+  };
 
   // Form handlers
   const resetForm = () => {
@@ -242,7 +271,10 @@ export default function DoctorsPage() {
 
       if (createProfileError) {
         console.error('Profile creation error:', createProfileError);
-        throw new Error('Failed to create profile: ' + createProfileError.message);
+        const handled = handleApiError(createProfileError, 'createProfile');
+        if (!handled) {
+          throw new Error('Failed to create profile: ' + createProfileError.message);
+        }
       }
 
       if (!newProfile) {
@@ -274,7 +306,10 @@ export default function DoctorsPage() {
 
       if (doctorError) {
         console.error('Doctor creation error:', doctorError);
-        throw new Error('Failed to create doctor: ' + doctorError.message);
+        const handled = handleApiError(doctorError, 'createDoctor');
+        if (!handled) {
+          throw new Error('Failed to create doctor: ' + doctorError.message);
+        }
       }
 
       addToast('success', `Doctor created successfully! Staff ID: ${staffId}`);
@@ -290,26 +325,42 @@ export default function DoctorsPage() {
     try {
       setFormLoading(true);
 
-      await supabase.from('appointments').delete().eq('doctor_id', doctorId);
+      // Delete appointments first
+      const { error: apptError } = await supabase
+        .from('appointments')
+        .delete()
+        .eq('doctor_id', doctorId);
 
+      if (apptError) {
+        const handled = handleApiError(apptError, 'deleteAppointments');
+        if (!handled) throw apptError;
+      }
+
+      // Delete doctor
       const { error } = await supabase
         .from('doctors')
         .delete()
         .eq('id', doctorId);
 
-      if (error) throw error;
+      if (error) {
+        const handled = handleApiError(error, 'deleteDoctor');
+        if (!handled) throw error;
+      }
 
       addToast('success', 'Doctor deleted successfully!');
       setDeleteConfirm(null);
-      fetchDoctors();
-    } catch (err) {
-      addToast('error', getErrorMessage(err, 'Failed to delete doctor'));
+      fetchDoctors(false);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'handleDeleteDoctor');
+      if (!handled) {
+        addToast('error', getErrorMessage(err, 'Failed to delete doctor'));
+      }
     } finally {
       setFormLoading(false);
     }
   };
 
-  // Form submit
+  // Form submit with error handling
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!validateForm()) return;
@@ -320,7 +371,7 @@ export default function DoctorsPage() {
       if (modalMode === 'create') {
         await createDoctorWithProfile();
         handleCloseModal();
-        fetchDoctors();
+        fetchDoctors(false);
       } else if (modalMode === 'edit' && selectedDoctor) {
         // Build availability object
         const availability: Record<string, any> = {};
@@ -343,10 +394,15 @@ export default function DoctorsPage() {
         };
 
         if (formData.full_name && selectedDoctor.full_name !== formData.full_name) {
-          await supabase
+          const { error: profileError } = await supabase
             .from('profiles')
             .update({ full_name: formData.full_name.trim() })
             .eq('id', selectedDoctor.profile_id);
+
+          if (profileError) {
+            const handled = handleApiError(profileError, 'updateProfile');
+            if (!handled) throw profileError;
+          }
         }
 
         await updateDoctor(selectedDoctor.id, doctorData);
@@ -354,22 +410,36 @@ export default function DoctorsPage() {
       }
 
       handleCloseModal();
-      fetchDoctors();
-    } catch (err) {
-      addToast('error', getErrorMessage(err, 'Failed to save doctor'));
+      fetchDoctors(false);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'handleSubmit');
+      if (!handled) {
+        addToast('error', getErrorMessage(err, 'Failed to save doctor'));
+      }
     } finally {
       setFormLoading(false);
     }
   };
 
-  // Toggle availability
+  // Toggle availability with error handling
   const handleToggleAvailability = async (doctor: Doctor) => {
     try {
       await updateDoctor(doctor.id, { is_available: !doctor.is_available });
       addToast('success', `Doctor ${doctor.is_available ? 'deactivated' : 'activated'} successfully`);
-      fetchDoctors();
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to update doctor');
+      fetchDoctors(false);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'toggleAvailability');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to update doctor');
+      }
+    }
+  };
+
+  // Form field change
+  const handleFieldChange = (field: string, value: string | boolean) => {
+    setFormData(prev => ({ ...prev, [field]: value }));
+    if (formErrors[field]) {
+      setFormErrors(prev => ({ ...prev, [field]: '' }));
     }
   };
 
@@ -386,6 +456,52 @@ export default function DoctorsPage() {
     return `${displayHour}:${minutes} ${ampm}`;
   };
 
+  // Loading state
+  if (loading && !refreshing) {
+    return (
+      <div className="flex items-center justify-center h-[60vh]">
+        <div className="flex flex-col items-center gap-3">
+          <Loader2 size={32} className="text-primary-600 animate-spin" />
+          <p className="text-slate-500 text-sm">Loading doctors...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Error state
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center h-[60vh] gap-6 p-8">
+        <div className="text-center max-w-md">
+          <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+            <AlertCircle size={40} className="text-red-500" />
+          </div>
+          <h3 className="text-xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+            Something Went Wrong
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            {error}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button
+              variant="primary"
+              icon={<RefreshCw size={16} />}
+              onClick={handleRefresh}
+            >
+              Try Again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => window.location.href = '/dashboard'}
+            >
+              Go to Dashboard
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-6">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
@@ -401,9 +517,20 @@ export default function DoctorsPage() {
             Manage doctor profiles and availability
           </p>
         </div>
-        <Button icon={<Plus size={16} />} onClick={handleOpenCreate}>
-          Add Doctor
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />}
+            onClick={handleRefresh}
+            disabled={refreshing}
+          >
+            Refresh
+          </Button>
+          <Button icon={<Plus size={16} />} onClick={handleOpenCreate}>
+            Add Doctor
+          </Button>
+        </div>
       </div>
 
       {/* Filters */}
@@ -444,23 +571,10 @@ export default function DoctorsPage() {
             ))}
           </select>
         </div>
-
-        <Button
-          variant="ghost"
-          size="sm"
-          icon={<RefreshCw size={14} />}
-          onClick={fetchDoctors}
-        >
-          Refresh
-        </Button>
       </Card>
 
       {/* Doctors Grid */}
-      {loading ? (
-        <div className="flex items-center justify-center py-16">
-          <Loader2 size={32} className="text-primary-600 animate-spin" />
-        </div>
-      ) : doctors.length === 0 ? (
+      {doctors.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16">
           <UserCheck size={48} className="text-slate-300 mb-4" />
           <p className="text-slate-600 font-medium mb-1">No doctors found</p>
@@ -481,8 +595,8 @@ export default function DoctorsPage() {
                 {/* Status Badge */}
                 <div className="absolute top-4 right-4">
                   <span className={`px-2 py-1 rounded-full text-xs font-semibold ${doctor.is_available
-                      ? 'bg-secondary-100 text-secondary-700'
-                      : 'bg-slate-100 text-slate-600'
+                    ? 'bg-secondary-100 text-secondary-700'
+                    : 'bg-slate-100 text-slate-600'
                     }`}>
                     {doctor.is_available ? 'Available' : 'Unavailable'}
                   </span>
@@ -563,8 +677,8 @@ export default function DoctorsPage() {
                   <button
                     onClick={() => handleToggleAvailability(doctor)}
                     className={`flex items-center justify-center gap-1 px-2 py-2 text-xs rounded-lg transition-colors ${doctor.is_available
-                        ? 'text-amber-600 hover:bg-amber-50'
-                        : 'text-secondary-600 hover:bg-secondary-50'
+                      ? 'text-amber-600 hover:bg-amber-50'
+                      : 'text-secondary-600 hover:bg-secondary-50'
                       }`}
                     title={doctor.is_available ? 'Deactivate' : 'Activate'}
                   >
@@ -591,8 +705,8 @@ export default function DoctorsPage() {
                   key={page}
                   onClick={() => setCurrentPage(page)}
                   className={`w-8 h-8 text-sm rounded-lg transition-colors ${currentPage === page
-                      ? 'bg-primary-600 text-white'
-                      : 'text-slate-600 hover:bg-slate-100'
+                    ? 'bg-primary-600 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
                     }`}
                 >
                   {page}
@@ -682,8 +796,8 @@ export default function DoctorsPage() {
                       </h3>
                       <p className="text-primary-600">{selectedDoctor.specialization}</p>
                       <span className={`inline-block mt-1 px-2 py-0.5 rounded text-xs font-semibold ${selectedDoctor.is_available
-                          ? 'bg-secondary-100 text-secondary-700'
-                          : 'bg-slate-100 text-slate-600'
+                        ? 'bg-secondary-100 text-secondary-700'
+                        : 'bg-slate-100 text-slate-600'
                         }`}>
                         {selectedDoctor.is_available ? 'Available' : 'Unavailable'}
                       </span>
@@ -997,11 +1111,4 @@ export default function DoctorsPage() {
       )}
     </div>
   );
-
-  function handleFieldChange(field: string, value: string | boolean) {
-    setFormData(prev => ({ ...prev, [field]: value }));
-    if (formErrors[field]) {
-      setFormErrors(prev => ({ ...prev, [field]: '' }));
-    }
-  }
 }

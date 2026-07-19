@@ -1,9 +1,13 @@
+// src/pages/dashboard/PharmacistDashboard.tsx
+
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { Package, FileText, AlertTriangle, Pill, CheckCircle, TrendingDown, Loader2, AlertCircle } from 'lucide-react';
+import { Package, FileText, AlertTriangle, Pill, CheckCircle, TrendingDown, Loader2, AlertCircle, RefreshCw } from 'lucide-react';
 import Card from '../../components/Card';
+import Button from '../../components/Button';
 import { useAuth } from '../../hooks/useAuth';
 import { getPrescriptions, getInventory } from '../../services/hospitalService';
+import { handleApiError } from '../../services/apiErrorHandler';
 import { supabase } from '../../services/supabase';
 import type { Prescription } from '../../types';
 
@@ -32,63 +36,104 @@ export default function PharmacistDashboard() {
   const [dispensedToday, setDispensedToday] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
-  useEffect(() => {
-    const fetchData = async () => {
+  // Fetch data with error handling
+  const fetchData = async (showLoading = true) => {
+    if (showLoading) {
+      setLoading(true);
+    } else {
+      setRefreshing(true);
+    }
+    setError(null);
+
+    try {
+      // Get pending prescriptions
       try {
-        setLoading(true);
-
-        // Get pending prescriptions
         const prescriptionsData = await getPrescriptions({ isDispensed: false });
         setPendingPrescriptions(prescriptionsData || []);
-
-        // Get low stock items using direct supabase query
-        try {
-          const { data, error: lowStockError } = await supabase
-            .rpc('get_low_stock_items');
-
-          if (!lowStockError && data) {
-            setLowStockItems(data as LowStockItem[]);
-          } else {
-            setLowStockItems([]);
-          }
-        } catch {
-          setLowStockItems([]);
+      } catch (err: any) {
+        const handled = handleApiError(err, 'fetchPendingPrescriptions');
+        if (!handled) {
+          console.error('Error fetching pending prescriptions:', err);
         }
-
-        // Get inventory stats
-        try {
-          const inventory = await getInventory({ isActive: true });
-          setInventoryStats({
-            total: inventory.length,
-            medications: inventory.filter((item: any) => item.type === 'medication').length,
-          });
-        } catch {
-          setInventoryStats({ total: 0, medications: 0 });
-        }
-
-        // Get dispensed today
-        const today = new Date().toISOString().split('T')[0];
-        try {
-          const dispensedData = await getPrescriptions({ isDispensed: true });
-          const todayDispensed = (dispensedData || []).filter((p: any) =>
-            p.dispensed_at && p.dispensed_at.startsWith(today)
-          ).length;
-          setDispensedToday(todayDispensed);
-        } catch {
-          setDispensedToday(0);
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load dashboard data');
-      } finally {
-        setLoading(false);
+        setPendingPrescriptions([]);
       }
-    };
 
+      // Get low stock items using direct supabase query
+      try {
+        const { data, error: lowStockError } = await supabase
+          .rpc('get_low_stock_items');
+
+        if (lowStockError) {
+          const handled = handleApiError(lowStockError, 'fetchLowStockItems');
+          if (!handled) {
+            console.error('Error fetching low stock items:', lowStockError);
+          }
+          setLowStockItems([]);
+        } else {
+          setLowStockItems(data as LowStockItem[] || []);
+        }
+      } catch (err: any) {
+        const handled = handleApiError(err, 'fetchLowStockItems');
+        if (!handled) {
+          console.error('Error fetching low stock items:', err);
+        }
+        setLowStockItems([]);
+      }
+
+      // Get inventory stats
+      try {
+        const inventory = await getInventory({ isActive: true });
+        setInventoryStats({
+          total: inventory?.length || 0,
+          medications: (inventory?.filter((item: any) => item.type === 'medication') || []).length,
+        });
+      } catch (err: any) {
+        const handled = handleApiError(err, 'fetchInventoryStats');
+        if (!handled) {
+          console.error('Error fetching inventory stats:', err);
+        }
+        setInventoryStats({ total: 0, medications: 0 });
+      }
+
+      // Get dispensed today
+      const today = new Date().toISOString().split('T')[0];
+      try {
+        const dispensedData = await getPrescriptions({ isDispensed: true });
+        const todayDispensed = (dispensedData || []).filter((p: any) =>
+          p.dispensed_at && p.dispensed_at.startsWith(today)
+        ).length;
+        setDispensedToday(todayDispensed);
+      } catch (err: any) {
+        const handled = handleApiError(err, 'fetchDispensedToday');
+        if (!handled) {
+          console.error('Error fetching dispensed today:', err);
+        }
+        setDispensedToday(0);
+      }
+    } catch (err: any) {
+      const handled = handleApiError(err, 'PharmacistDashboard');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to load dashboard data');
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
     fetchData();
   }, []);
 
-  if (loading) {
+  // Handle refresh
+  const handleRefresh = () => {
+    fetchData(false);
+  };
+
+  // Loading state
+  if (loading && !refreshing) {
     return (
       <div className="flex items-center justify-center h-[60vh]">
         <div className="flex flex-col items-center gap-3">
@@ -99,15 +144,36 @@ export default function PharmacistDashboard() {
     );
   }
 
+  // Error state
   if (error) {
     return (
-      <div className="flex flex-col items-center justify-center h-[60vh] gap-4">
-        <AlertCircle size={40} className="text-danger-500" />
-        <p className="text-slate-700 font-medium">Failed to load dashboard</p>
-        <p className="text-slate-500 text-sm">{error}</p>
-        <button onClick={() => window.location.reload()} className="text-primary-600 hover:text-primary-700 text-sm font-medium">
-          Refresh Page
-        </button>
+      <div className="flex flex-col items-center justify-center h-[60vh] gap-6 p-8">
+        <div className="text-center max-w-md">
+          <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+            <AlertCircle size={40} className="text-red-500" />
+          </div>
+          <h3 className="text-xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+            Something Went Wrong
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            {error}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button
+              variant="primary"
+              icon={<RefreshCw size={16} />}
+              onClick={handleRefresh}
+            >
+              Try Again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => window.location.href = '/dashboard'}
+            >
+              Go to Dashboard
+            </Button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -145,6 +211,7 @@ export default function PharmacistDashboard() {
 
   return (
     <div className="flex flex-col gap-6">
+      {/* Header */}
       <div className="flex items-start justify-between flex-wrap gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-800">{greeting}, {displayName}!</h1>
@@ -154,6 +221,15 @@ export default function PharmacistDashboard() {
           </p>
         </div>
         <div className="flex items-center gap-3">
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />}
+            onClick={handleRefresh}
+            disabled={refreshing}
+          >
+            Refresh
+          </Button>
           <Link
             to="/dashboard/inventory"
             className="flex items-center gap-2 bg-orange-600 hover:bg-orange-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
@@ -164,6 +240,7 @@ export default function PharmacistDashboard() {
         </div>
       </div>
 
+      {/* Stats Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
         {statsCards.map(({ label, value, icon: Icon, color, bg }) => (
           <Card key={label} className="flex flex-col gap-4">
@@ -183,6 +260,7 @@ export default function PharmacistDashboard() {
         ))}
       </div>
 
+      {/* Low Stock Alert Banner */}
       {lowStockItems.length > 0 && (
         <div className="bg-danger-50 border border-danger-200 rounded-lg p-4 flex items-start gap-3">
           <div className="w-10 h-10 bg-danger-100 rounded-lg flex items-center justify-center shrink-0">
@@ -198,7 +276,9 @@ export default function PharmacistDashboard() {
         </div>
       )}
 
+      {/* Content Grid */}
       <div className="grid lg:grid-cols-3 gap-6">
+        {/* Pending Prescriptions */}
         <div className="lg:col-span-2">
           <Card padding="none">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
@@ -249,7 +329,9 @@ export default function PharmacistDashboard() {
           </Card>
         </div>
 
+        {/* Right Column */}
         <div className="flex flex-col gap-5">
+          {/* Stock Alerts */}
           <Card>
             <h2 className="font-semibold text-slate-800 mb-4 flex items-center gap-2">
               <AlertTriangle size={18} className="text-amber-500" />
@@ -296,6 +378,7 @@ export default function PharmacistDashboard() {
             </Link>
           </Card>
 
+          {/* Quick Dispense Card */}
           <Card className="bg-gradient-to-br from-orange-600 to-orange-700 border-orange-500">
             <div className="flex flex-col gap-3">
               <div className="w-10 h-10 bg-white/20 rounded-lg flex items-center justify-center">
@@ -314,6 +397,7 @@ export default function PharmacistDashboard() {
         </div>
       </div>
 
+      {/* Quick Actions */}
       <Card>
         <h2 className="font-semibold text-slate-800 mb-4">Quick Actions</h2>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

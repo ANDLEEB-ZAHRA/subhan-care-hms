@@ -1,3 +1,5 @@
+// src/pages/dashboard/AdminDashboard.tsx
+
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -15,12 +17,15 @@ import {
   Loader2,
   Pill,
   CheckCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import Card from '../../components/Card';
+import Button from '../../components/Button';
 import { supabase } from '../../services/supabase';
 import { useAuth } from '../../hooks/useAuth';
 import { getDashboardStats, getStaff, getTodayAppointments, getAppointments } from '../../services/hospitalService';
+import { handleApiError } from '../../services/apiErrorHandler';
 import type { DashboardStats, Appointment } from '../../types';
 
 interface StaffMember {
@@ -85,32 +90,66 @@ export default function AdminDashboard() {
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
-  useEffect(() => {
-    const fetchData = async () => {
+  // Fetch all data
+  const fetchData = async (showLoading = true) => {
+    if (showLoading) {
+      setLoading(true);
+    } else {
+      setRefreshing(true);
+    }
+    setError(null);
+
+    try {
+      const today = new Date().toISOString().split('T')[0];
+
+      // Fetch dashboard stats
       try {
-        setLoading(true);
-
-        const today = new Date().toISOString().split('T')[0];
-
-        // Fetch dashboard stats
         const statsData = await getDashboardStats();
         setStats(statsData);
+      } catch (err: any) {
+        const handled = handleApiError(err, 'fetchDashboardStats');
+        if (!handled) {
+          console.error('Error fetching stats:', err);
+        }
+      }
 
-        // Fetch staff
+      // Fetch staff
+      try {
         const staffData = await getStaff();
         setRecentStaff((staffData || []).slice(0, 5));
+      } catch (err: any) {
+        const handled = handleApiError(err, 'fetchStaff');
+        if (!handled) {
+          console.error('Error fetching staff:', err);
+        }
+      }
 
-        // Fetch today's appointments
+      // Fetch today's appointments
+      try {
         const appointmentsData = await getTodayAppointments(5);
         setTodayAppointmentsData(appointmentsData || []);
+      } catch (err: any) {
+        const handled = handleApiError(err, 'fetchTodayAppointments');
+        if (!handled) {
+          console.error('Error fetching today appointments:', err);
+        }
+      }
 
-        // Fetch all appointments for today for the chart
+      // Fetch all appointments for today for the chart
+      try {
         const allAppointmentsData = await getAppointments({ date: today });
         setAppointmentsForChart(allAppointmentsData || []);
+      } catch (err: any) {
+        const handled = handleApiError(err, 'fetchAppointmentsForChart');
+        if (!handled) {
+          console.error('Error fetching chart appointments:', err);
+        }
+      }
 
-        // ========== FIX: Fetch prescriptions with proper relations ==========
-        // Directly fetch prescriptions with patient and doctor data
+      // Fetch prescriptions with proper relations
+      try {
         const { data: prescriptionsData, error: prescriptionsError } = await supabase
           .from('prescriptions')
           .select(`
@@ -127,8 +166,10 @@ export default function AdminDashboard() {
           .order('created_at', { ascending: false });
 
         if (prescriptionsError) {
-          console.error('Error fetching prescriptions:', prescriptionsError);
-          throw prescriptionsError;
+          const handled = handleApiError(prescriptionsError, 'fetchPrescriptions');
+          if (!handled) {
+            throw prescriptionsError;
+          }
         }
 
         const rxData = prescriptionsData || [];
@@ -140,7 +181,6 @@ export default function AdminDashboard() {
         let todayCount = 0;
 
         rxData.forEach((p: any) => {
-          // Check is_dispensed field - handle both boolean and null/undefined
           const isDispensed = p.is_dispensed === true;
           if (isDispensed) {
             dispensed++;
@@ -171,7 +211,12 @@ export default function AdminDashboard() {
             .select('id, full_name, mrn')
             .in('id', patientIds);
 
-          if (!patientsError && patients) {
+          if (patientsError) {
+            const handled = handleApiError(patientsError, 'fetchPatientsForPrescriptions');
+            if (!handled) {
+              console.error('Error fetching patients:', patientsError);
+            }
+          } else if (patients) {
             patients.forEach((p: any) => patientsMap.set(p.id, p));
           }
         }
@@ -180,13 +225,17 @@ export default function AdminDashboard() {
         const doctorIds = recentRx.map((p: any) => p.doctor_id).filter(Boolean);
         let doctorsMap = new Map();
         if (doctorIds.length > 0) {
-          // First get doctors with their profile_id
           const { data: doctors, error: doctorsError } = await supabase
             .from('doctors')
             .select('id, profile_id, specialization')
             .in('id', doctorIds);
 
-          if (!doctorsError && doctors) {
+          if (doctorsError) {
+            const handled = handleApiError(doctorsError, 'fetchDoctorsForPrescriptions');
+            if (!handled) {
+              console.error('Error fetching doctors:', doctorsError);
+            }
+          } else if (doctors) {
             const profileIds = doctors.map((d: any) => d.profile_id).filter(Boolean);
             let profilesMap = new Map();
 
@@ -196,7 +245,12 @@ export default function AdminDashboard() {
                 .select('id, full_name')
                 .in('id', profileIds);
 
-              if (!profilesError && profiles) {
+              if (profilesError) {
+                const handled = handleApiError(profilesError, 'fetchProfilesForPrescriptions');
+                if (!handled) {
+                  console.error('Error fetching profiles:', profilesError);
+                }
+              } else if (profiles) {
                 profiles.forEach((p: any) => profilesMap.set(p.id, p));
               }
             }
@@ -221,16 +275,33 @@ export default function AdminDashboard() {
 
         setRecentPrescriptions(transformedRx);
 
-      } catch (err) {
-        console.error('Error fetching dashboard data:', err);
-        setError(err instanceof Error ? err.message : 'Failed to load dashboard data');
-      } finally {
-        setLoading(false);
+      } catch (err: any) {
+        const handled = handleApiError(err, 'fetchPrescriptionsData');
+        if (!handled) {
+          console.error('Error in prescription fetching:', err);
+        }
       }
-    };
 
+    } catch (err: any) {
+      console.error('Error fetching dashboard data:', err);
+      const handled = handleApiError(err, 'AdminDashboard');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to load dashboard data');
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
     fetchData();
   }, []);
+
+  // Handle refresh
+  const handleRefresh = () => {
+    fetchData(false);
+  };
 
   // Prepare chart data
   const statusChart = ['scheduled', 'confirmed', 'completed', 'cancelled'].map(s => ({
@@ -238,6 +309,7 @@ export default function AdminDashboard() {
     count: appointmentsForChart.filter(a => a.status === s).length,
   }));
 
+  // Loading state
   if (loading) {
     return (
       <div className="flex items-center justify-center h-[60vh]">
@@ -249,18 +321,36 @@ export default function AdminDashboard() {
     );
   }
 
+  // Error state - Show error page when error occurs
   if (error) {
     return (
-      <div className="flex flex-col items-center justify-center h-[60vh] gap-4">
-        <AlertCircle size={40} className="text-danger-500" />
-        <p className="text-slate-700 font-medium">Failed to load dashboard</p>
-        <p className="text-slate-500 text-sm">{error}</p>
-        <button
-          onClick={() => window.location.reload()}
-          className="text-primary-600 hover:text-primary-700 text-sm font-medium"
-        >
-          Refresh Page
-        </button>
+      <div className="flex flex-col items-center justify-center h-[60vh] gap-6 p-8">
+        <div className="text-center max-w-md">
+          <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+            <AlertCircle size={40} className="text-red-500" />
+          </div>
+          <h3 className="text-xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+            Something Went Wrong
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            {error}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button
+              variant="primary"
+              icon={<RefreshCw size={16} />}
+              onClick={handleRefresh}
+            >
+              Try Again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => window.location.href = '/dashboard'}
+            >
+              Go to Dashboard
+            </Button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -316,6 +406,15 @@ export default function AdminDashboard() {
           </p>
         </div>
         <div className="flex items-center gap-3">
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />}
+            onClick={handleRefresh}
+            disabled={refreshing}
+          >
+            Refresh
+          </Button>
           <Link
             to="/dashboard/staff"
             className="flex items-center gap-2 bg-primary-600 hover:bg-primary-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
@@ -392,14 +491,14 @@ export default function AdminDashboard() {
             </div>
           )}
           {(stats?.lowStockItems ?? 0) > 0 && (
-            <div className="bg-danger-50 border border-danger-200 rounded-lg p-4 flex items-start gap-3">
-              <div className="w-10 h-10 bg-danger-100 rounded-lg flex items-center justify-center shrink-0">
-                <Package size={20} className="text-danger-600" />
+            <div className="bg-red-50 border border-red-200 rounded-lg p-4 flex items-start gap-3">
+              <div className="w-10 h-10 bg-red-100 rounded-lg flex items-center justify-center shrink-0">
+                <Package size={20} className="text-red-600" />
               </div>
               <div>
-                <p className="font-medium text-danger-800">Low Stock Alert</p>
-                <p className="text-sm text-danger-700">{stats?.lowStockItems} items below reorder level</p>
-                <Link to="/dashboard/inventory" className="text-xs text-danger-600 hover:text-danger-700 font-medium mt-1 inline-block">
+                <p className="font-medium text-red-800">Low Stock Alert</p>
+                <p className="text-sm text-red-700">{stats?.lowStockItems} items below reorder level</p>
+                <Link to="/dashboard/inventory" className="text-xs text-red-600 hover:text-red-700 font-medium mt-1 inline-block">
                   View Inventory
                 </Link>
               </div>

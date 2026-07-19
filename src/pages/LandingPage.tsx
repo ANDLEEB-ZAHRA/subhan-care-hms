@@ -313,6 +313,18 @@ export default function LandingPage() {
           </nav>
 
           <div className="hidden md:flex items-center gap-3">
+            {/* Patient Portal Button */}
+            <Link to="/patient-login">
+              <Button
+                variant="outline"
+                size="sm"
+                className={scrolled ? 'border-emerald-500 text-emerald-600 hover:bg-emerald-50' : 'border-white/30 text-white hover:bg-white/10'}
+              >
+                Patient Portal
+              </Button>
+            </Link>
+
+            {/* Staff Portal Button */}
             <Link to={ROUTES.STAFF_LOGIN}>
               {scrolled ? (
                 <Button variant="primary" size="sm">Staff Portal</Button>
@@ -342,8 +354,13 @@ export default function LandingPage() {
                   {id}
                 </button>
               ))}
-              <div className="flex gap-3 pt-2 border-t border-slate-100">
-                <Link to={ROUTES.STAFF_LOGIN} className="flex-1">
+              <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
+                <Link to="/patient-login" className="w-full">
+                  <Button variant="outline" size="sm" fullWidth className="border-emerald-500 text-emerald-600">
+                    Patient Portal
+                  </Button>
+                </Link>
+                <Link to={ROUTES.STAFF_LOGIN} className="w-full">
                   <Button variant="primary" size="sm" fullWidth>Staff Portal</Button>
                 </Link>
               </div>
@@ -377,8 +394,13 @@ export default function LandingPage() {
               </p>
 
               <div className="flex flex-wrap gap-4 mb-10">
+                <Link to="/patient-login">
+                  <Button variant="white" size="lg" icon={<UserPlus size={18} />}>
+                    Patient Portal
+                  </Button>
+                </Link>
                 <Link to={ROUTES.STAFF_LOGIN}>
-                  <Button variant="white" size="lg" icon={<ChevronRight size={18} />}>
+                  <Button variant="secondary" size="lg" icon={<ChevronRight size={18} />}>
                     Staff Portal
                   </Button>
                 </Link>
@@ -508,8 +530,11 @@ export default function LandingPage() {
                 ))}
               </div>
               <div className="flex flex-wrap gap-3">
+                <Link to="/patient-login">
+                  <Button size="md" icon={<UserPlus size={16} />}>Patient Portal</Button>
+                </Link>
                 <Link to={ROUTES.STAFF_LOGIN}>
-                  <Button size="md" icon={<ChevronRight size={16} />}>Staff Portal</Button>
+                  <Button variant="outline" size="md" icon={<ChevronRight size={16} />}>Staff Portal</Button>
                 </Link>
               </div>
             </div>
@@ -684,8 +709,13 @@ export default function LandingPage() {
             Join hundreds of healthcare facilities already running on Subhan Care HMS.
           </p>
           <div className="flex flex-wrap gap-4 justify-center">
+            <Link to="/patient-login">
+              <Button variant="white" size="lg" icon={<UserPlus size={18} />}>
+                Patient Portal
+              </Button>
+            </Link>
             <Link to={ROUTES.STAFF_LOGIN}>
-              <Button variant="white" size="lg" icon={<ChevronRight size={18} />}>
+              <Button variant="secondary" size="lg" icon={<ChevronRight size={18} />}>
                 Staff Portal
               </Button>
             </Link>
@@ -725,6 +755,7 @@ export default function LandingPage() {
             <div>
               <h4 className="text-white font-semibold text-sm mb-4">Portals</h4>
               <div className="flex flex-col gap-2">
+                <Link to="/patient-login" className="text-sm hover:text-white transition-colors">Patient Portal</Link>
                 <Link to={ROUTES.STAFF_LOGIN} className="text-sm hover:text-white transition-colors">Staff Login</Link>
                 <Link to={ROUTES.STAFF_SIGNUP} className="text-sm hover:text-white transition-colors">Staff Register</Link>
               </div>

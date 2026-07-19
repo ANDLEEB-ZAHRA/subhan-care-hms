@@ -1,3 +1,5 @@
+// src/pages/dashboard/PrescriptionsPage.tsx
+
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Pill,
@@ -24,6 +26,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '../../services/supabase';
 import { createNotification } from '../../services/hospitalService';
+import { handleApiError } from '../../services/apiErrorHandler';
 import { useAuth } from '../../hooks/useAuth';
 import Card from '../../components/Card';
 import Button from '../../components/Button';
@@ -153,6 +156,8 @@ export default function PrescriptionsPage() {
   // Data state
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -185,13 +190,18 @@ export default function PrescriptionsPage() {
   const canEdit = isDoctor || isAdmin;
 
   // -------------------------------------------------------------------------
-  // Data fetching
+  // Data fetching with error handling
   // -------------------------------------------------------------------------
 
-  const fetchPrescriptions = useCallback(async () => {
-    try {
+  const fetchPrescriptions = useCallback(async (showLoading = true) => {
+    if (showLoading) {
       setLoading(true);
+    } else {
+      setRefreshing(true);
+    }
+    setError(null);
 
+    try {
       const { data: prescriptionsData, error: prescriptionsError } = await supabase
         .from('prescriptions')
         .select(`
@@ -207,7 +217,10 @@ export default function PrescriptionsPage() {
         `)
         .order('created_at', { ascending: false });
 
-      if (prescriptionsError) throw prescriptionsError;
+      if (prescriptionsError) {
+        const handled = handleApiError(prescriptionsError, 'fetchPrescriptions');
+        if (!handled) throw prescriptionsError;
+      }
 
       if (!prescriptionsData || prescriptionsData.length === 0) {
         setPrescriptions([]);
@@ -227,7 +240,12 @@ export default function PrescriptionsPage() {
           .select('id, full_name, mrn')
           .in('id', patientIds);
 
-        if (!patientsError && patientsData) {
+        if (patientsError) {
+          const handled = handleApiError(patientsError, 'fetchPatients');
+          if (!handled) throw patientsError;
+        }
+
+        if (patientsData) {
           patientsData.forEach(p => patientsMap.set(p.id, p));
         }
       }
@@ -240,7 +258,12 @@ export default function PrescriptionsPage() {
           .select('id, specialization, profile_id')
           .in('id', doctorIds);
 
-        if (!doctorsError && doctorsData) {
+        if (doctorsError) {
+          const handled = handleApiError(doctorsError, 'fetchDoctors');
+          if (!handled) throw doctorsError;
+        }
+
+        if (doctorsData) {
           const profileIds = doctorsData.map(d => d.profile_id).filter(Boolean);
 
           let profilesMap = new Map();
@@ -250,7 +273,12 @@ export default function PrescriptionsPage() {
               .select('id, full_name')
               .in('id', profileIds);
 
-            if (!profilesError && profilesData) {
+            if (profilesError) {
+              const handled = handleApiError(profilesError, 'fetchProfiles');
+              if (!handled) throw profilesError;
+            }
+
+            if (profilesData) {
               profilesData.forEach(p => profilesMap.set(p.id, p));
             }
           }
@@ -273,11 +301,16 @@ export default function PrescriptionsPage() {
       }));
 
       setPrescriptions(transformedData);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error fetching prescriptions:', err);
-      addToast('error', err instanceof Error ? err.message : 'Failed to load prescriptions');
+      const handled = handleApiError(err, 'fetchPrescriptions');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to load prescriptions');
+        addToast('error', err instanceof Error ? err.message : 'Failed to load prescriptions');
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, [addToast]);
 
@@ -285,19 +318,31 @@ export default function PrescriptionsPage() {
     fetchPrescriptions();
   }, [fetchPrescriptions]);
 
+  // Handle refresh
+  const handleRefresh = () => {
+    fetchPrescriptions(false);
+  };
+
   const fetchPatients = useCallback(async () => {
     try {
       setPatientsLoading(true);
-      const { data, error } = await supabase
+      const { data, error: fetchError } = await supabase
         .from('patients')
         .select('id, full_name, mrn')
         .eq('is_active', true)
         .order('full_name', { ascending: true });
 
-      if (error) throw error;
+      if (fetchError) {
+        const handled = handleApiError(fetchError, 'fetchPatientsList');
+        if (!handled) throw fetchError;
+      }
+
       setPatients((data ?? []) as PatientOption[]);
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to load patients');
+    } catch (err: any) {
+      const handled = handleApiError(err, 'fetchPatientsList');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to load patients');
+      }
     } finally {
       setPatientsLoading(false);
     }
@@ -367,6 +412,7 @@ export default function PrescriptionsPage() {
     setMedicationRows([makeMedicationRow()]);
     setNotes('');
     setFormErrors({});
+    setEditing(null);
   };
 
   // -------------------------------------------------------------------------
@@ -378,7 +424,6 @@ export default function PrescriptionsPage() {
     setSelectedPatientId(rx.patient?.id || '');
     setDiagnosis(rx.diagnosis || '');
 
-    // Convert medications to rows
     const meds = rx.medications || [];
     if (meds.length === 0) {
       setMedicationRows([makeMedicationRow()]);
@@ -395,6 +440,9 @@ export default function PrescriptionsPage() {
     setNotes(rx.notes || '');
     setFormErrors({});
     setShowCreateModal(true);
+    if (patients.length === 0) {
+      fetchPatients();
+    }
   };
 
   const handleUpdatePrescription = async (e: React.FormEvent) => {
@@ -409,7 +457,6 @@ export default function PrescriptionsPage() {
     try {
       setEditLoading(true);
 
-      // Prepare medications
       const medicationsArray = medicationRows
         .filter(r => r.name.trim())
         .map(r => ({
@@ -426,7 +473,6 @@ export default function PrescriptionsPage() {
         return;
       }
 
-      // Update data
       const updateData = {
         patient_id: selectedPatientId,
         diagnosis: diagnosis.trim(),
@@ -435,14 +481,16 @@ export default function PrescriptionsPage() {
         updated_at: new Date().toISOString(),
       };
 
-      const { error } = await supabase
+      const { error: updateError } = await supabase
         .from('prescriptions')
         .update(updateData)
         .eq('id', editing.id);
 
-      if (error) {
-        console.error('Supabase error:', error);
-        addToast('error', `Failed to update prescription: ${error.message}`);
+      if (updateError) {
+        const handled = handleApiError(updateError, 'updatePrescription');
+        if (!handled) {
+          addToast('error', `Failed to update prescription: ${updateError.message}`);
+        }
         setEditLoading(false);
         return;
       }
@@ -450,10 +498,13 @@ export default function PrescriptionsPage() {
       addToast('success', 'Prescription updated successfully!');
       handleCloseCreate();
       setEditing(null);
-      fetchPrescriptions();
-    } catch (err) {
+      fetchPrescriptions(false);
+    } catch (err: any) {
       console.error('Error updating prescription:', err);
-      addToast('error', err instanceof Error ? err.message : 'Failed to update prescription');
+      const handled = handleApiError(err, 'updatePrescription');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to update prescription');
+      }
     } finally {
       setEditLoading(false);
     }
@@ -513,7 +564,6 @@ export default function PrescriptionsPage() {
     try {
       setCreating(true);
 
-      // Get doctor record
       let doctorId = null;
 
       if (isAdmin) {
@@ -522,7 +572,11 @@ export default function PrescriptionsPage() {
           .select('id')
           .limit(1);
 
-        if (doctorsError) throw doctorsError;
+        if (doctorsError) {
+          const handled = handleApiError(doctorsError, 'fetchDoctorForAdmin');
+          if (!handled) throw doctorsError;
+        }
+
         if (!doctorsData || doctorsData.length === 0) {
           addToast('error', 'No doctor available to assign this prescription');
           setCreating(false);
@@ -537,8 +591,10 @@ export default function PrescriptionsPage() {
           .maybeSingle();
 
         if (doctorError) {
-          console.error('Doctor fetch error:', doctorError);
-          addToast('error', 'Failed to find doctor profile');
+          const handled = handleApiError(doctorError, 'fetchDoctorProfile');
+          if (!handled) {
+            addToast('error', 'Failed to find doctor profile');
+          }
           setCreating(false);
           return;
         }
@@ -557,7 +613,6 @@ export default function PrescriptionsPage() {
         return;
       }
 
-      // Prepare medications
       const medicationsArray = medicationRows
         .filter(r => r.name.trim())
         .map(r => ({
@@ -586,31 +641,36 @@ export default function PrescriptionsPage() {
         updated_at: new Date().toISOString(),
       };
 
-      const { data, error } = await supabase
+      const { data, error: insertError } = await supabase
         .from('prescriptions')
         .insert([prescriptionData])
         .select();
 
-      if (error) {
-        console.error('Supabase error:', error);
-        addToast('error', `Failed to create prescription: ${error.message}`);
+      if (insertError) {
+        const handled = handleApiError(insertError, 'createPrescription');
+        if (!handled) {
+          addToast('error', `Failed to create prescription: ${insertError.message}`);
+        }
         setCreating(false);
         return;
       }
 
       addToast('success', 'Prescription created successfully!');
       handleCloseCreate();
-      fetchPrescriptions();
-    } catch (err) {
+      fetchPrescriptions(false);
+    } catch (err: any) {
       console.error('Error creating prescription:', err);
-      addToast('error', err instanceof Error ? err.message : 'Failed to create prescription');
+      const handled = handleApiError(err, 'createPrescription');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to create prescription');
+      }
     } finally {
       setCreating(false);
     }
   };
 
   // -------------------------------------------------------------------------
-  // Dispense handler
+  // Dispense handler with error handling
   // -------------------------------------------------------------------------
 
   const handleDispense = async (rx: Prescription) => {
@@ -622,7 +682,7 @@ export default function PrescriptionsPage() {
     try {
       setDispensing(true);
 
-      const { error } = await supabase
+      const { error: dispenseError } = await supabase
         .from('prescriptions')
         .update({
           is_dispensed: true,
@@ -631,45 +691,61 @@ export default function PrescriptionsPage() {
         })
         .eq('id', rx.id);
 
-      if (error) throw error;
+      if (dispenseError) {
+        const handled = handleApiError(dispenseError, 'dispensePrescription');
+        if (!handled) throw dispenseError;
+      }
 
       const patientName = rx.patient?.full_name ?? 'patient';
-      await createNotification({
-        title: 'Prescription Dispensed',
-        message: `Prescription for ${patientName} has been dispensed`,
-        type: 'system',
-      }).catch(() => { });
+      try {
+        await createNotification({
+          title: 'Prescription Dispensed',
+          message: `Prescription for ${patientName} has been dispensed`,
+          type: 'system',
+        });
+      } catch (notifErr) {
+        console.error('Failed to create notification:', notifErr);
+      }
 
       addToast('success', 'Prescription dispensed successfully');
       setViewing(null);
-      fetchPrescriptions();
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to dispense prescription');
+      fetchPrescriptions(false);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'dispensePrescription');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to dispense prescription');
+      }
     } finally {
       setDispensing(false);
     }
   };
 
   // -------------------------------------------------------------------------
-  // Delete handler
+  // Delete handler with error handling
   // -------------------------------------------------------------------------
 
   const handleDelete = async (rx: Prescription) => {
     if (!confirm('Are you sure you want to delete this prescription?')) return;
 
     try {
-      const { error } = await supabase
+      const { error: deleteError } = await supabase
         .from('prescriptions')
         .delete()
         .eq('id', rx.id);
 
-      if (error) throw error;
+      if (deleteError) {
+        const handled = handleApiError(deleteError, 'deletePrescription');
+        if (!handled) throw deleteError;
+      }
 
       addToast('success', 'Prescription deleted successfully');
       setViewing(null);
-      fetchPrescriptions();
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to delete prescription');
+      fetchPrescriptions(false);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'deletePrescription');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to delete prescription');
+      }
     }
   };
 
@@ -701,6 +777,52 @@ export default function PrescriptionsPage() {
     </span>
   );
 
+  // Loading state
+  if (loading && !refreshing) {
+    return (
+      <div className="flex items-center justify-center h-[60vh]">
+        <div className="flex flex-col items-center gap-3">
+          <Loader2 size={32} className="text-primary-600 animate-spin" />
+          <p className="text-slate-500 text-sm">Loading prescriptions...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Error state
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center h-[60vh] gap-6 p-8">
+        <div className="text-center max-w-md">
+          <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+            <AlertCircle size={40} className="text-red-500" />
+          </div>
+          <h3 className="text-xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+            Something Went Wrong
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            {error}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button
+              variant="primary"
+              icon={<RefreshCw size={16} />}
+              onClick={handleRefresh}
+            >
+              Try Again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => window.location.href = '/dashboard'}
+            >
+              Go to Dashboard
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-6">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
@@ -716,11 +838,22 @@ export default function PrescriptionsPage() {
             Manage and track patient prescriptions
           </p>
         </div>
-        {canCreate && (
-          <Button icon={<Plus size={16} />} onClick={handleOpenCreate}>
-            New Prescription
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />}
+            onClick={handleRefresh}
+            disabled={refreshing}
+          >
+            Refresh
           </Button>
-        )}
+          {canCreate && (
+            <Button icon={<Plus size={16} />} onClick={handleOpenCreate}>
+              New Prescription
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Summary Cards - Professional Color Coding */}
@@ -805,24 +938,11 @@ export default function PrescriptionsPage() {
             <option value="dispensed">Dispensed</option>
           </select>
         </div>
-
-        <Button
-          variant="ghost"
-          size="sm"
-          icon={<RefreshCw size={14} />}
-          onClick={fetchPrescriptions}
-        >
-          Refresh
-        </Button>
       </Card>
 
       {/* Prescriptions Table */}
       <Card padding="none" className="overflow-hidden">
-        {loading ? (
-          <div className="flex items-center justify-center py-16">
-            <Loader2 size={32} className="text-primary-600 animate-spin" />
-          </div>
-        ) : filteredPrescriptions.length === 0 ? (
+        {filteredPrescriptions.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16">
             <Pill size={48} className="text-slate-300 mb-4" />
             <p className="text-slate-600 font-medium mb-1">No prescriptions found</p>

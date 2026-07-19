@@ -1,3 +1,5 @@
+// src/pages/dashboard/ReportsPage.tsx
+
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Users,
@@ -33,6 +35,7 @@ import { useToast } from '../../hooks/useToast';
 import ToastContainer from '../../components/Toast';
 import { formatCurrency, formatDate } from '../../utils';
 import { ROLE_LABELS } from '../../constants';
+import { handleApiError } from '../../services/apiErrorHandler';
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -101,7 +104,6 @@ function exportToCsv(
 ): void {
   const escapeCell = (cell: string | number | null | undefined): string => {
     const value = cell === null || cell === undefined ? '' : String(cell);
-    // Escape quotes and wrap in quotes if it contains comma, quote, or newline
     if (/[",\n]/.test(value)) {
       return `"${value.replace(/"/g, '""')}"`;
     }
@@ -112,7 +114,6 @@ function exportToCsv(
     .map(row => row.map(escapeCell).join(','))
     .join('\n');
 
-  // Prepend BOM so Excel reads UTF-8 correctly
   const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
@@ -144,6 +145,42 @@ function isExpiringSoon(expiryDate: string | null, withinDays = 30): boolean {
   return expiry > now && expiry <= limit;
 }
 
+// Safe string conversion - converts ANY value to string safely
+function safeString(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return String(value);
+  if (typeof value === 'boolean') return String(value);
+  if (typeof value === 'object') {
+    // If it's an object with a toString method that returns something useful
+    try {
+      return String(value);
+    } catch {
+      return '';
+    }
+  }
+  return String(value);
+}
+
+// Safe number conversion
+function safeNumber(value: unknown): number {
+  if (value === null || value === undefined) return 0;
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string') {
+    const parsed = parseFloat(value);
+    return isNaN(parsed) ? 0 : parsed;
+  }
+  return Number(value) || 0;
+}
+
+// Helper to safely create row arrays with proper types
+function createSafeRow(row: (string | number | null | undefined)[]): (string | number | null | undefined)[] {
+  return row.map(cell => {
+    if (cell === null || cell === undefined) return '';
+    return cell;
+  });
+}
+
 /* ------------------------------------------------------------------ */
 /* Component                                                            */
 /* ------------------------------------------------------------------ */
@@ -153,6 +190,7 @@ export default function ReportsPage() {
 
   const [activeReport, setActiveReport] = useState<ReportType>('patients');
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [dateFrom, setDateFrom] = useState<string>(startOfMonth());
   const [dateTo, setDateTo] = useState<string>(isoDateOffset(0));
 
@@ -167,18 +205,24 @@ export default function ReportsPage() {
   /* --------------------------- Data fetching --------------------------- */
 
   const fetchPatients = useCallback(async () => {
-    const { data, error } = await supabase
+    const { data, error: fetchError } = await supabase
       .from('patients')
       .select('mrn, full_name, gender, phone, is_active, created_at');
-    if (error) throw error;
+    if (fetchError) {
+      const handled = handleApiError(fetchError, 'fetchPatients');
+      if (!handled) throw fetchError;
+    }
     return data ?? [];
   }, []);
 
   const fetchDoctors = useCallback(async () => {
-    const { data, error } = await supabase
+    const { data, error: fetchError } = await supabase
       .from('doctors')
       .select('id, specialization, license_number, consultation_fee, is_available, profile:profiles(full_name, staff_id)');
-    if (error) throw error;
+    if (fetchError) {
+      const handled = handleApiError(fetchError, 'fetchDoctors');
+      if (!handled) throw fetchError;
+    }
     return data ?? [];
   }, []);
 
@@ -189,8 +233,11 @@ export default function ReportsPage() {
     if (dateFrom) query = query.gte('appointment_date', dateFrom);
     if (dateTo) query = query.lte('appointment_date', dateTo);
     query = query.order('appointment_date', { ascending: false });
-    const { data, error } = await query;
-    if (error) throw error;
+    const { data, error: fetchError } = await query;
+    if (fetchError) {
+      const handled = handleApiError(fetchError, 'fetchAppointments');
+      if (!handled) throw fetchError;
+    }
     return data ?? [];
   }, [dateFrom, dateTo]);
 
@@ -201,67 +248,86 @@ export default function ReportsPage() {
     if (dateFrom) query = query.gte('created_at', dateFrom);
     if (dateTo) query = query.lte('created_at', `${dateTo}T23:59:59`);
     query = query.order('created_at', { ascending: false });
-    const { data, error } = await query;
-    if (error) throw error;
+    const { data, error: fetchError } = await query;
+    if (fetchError) {
+      const handled = handleApiError(fetchError, 'fetchRevenue');
+      if (!handled) throw fetchError;
+    }
     return data ?? [];
   }, [dateFrom, dateTo]);
 
   const fetchInventory = useCallback(async () => {
-    const { data, error } = await supabase
+    const { data, error: fetchError } = await supabase
       .from('inventory')
       .select('*');
-    if (error) throw error;
+    if (fetchError) {
+      const handled = handleApiError(fetchError, 'fetchInventory');
+      if (!handled) throw fetchError;
+    }
     return data ?? [];
   }, []);
 
   const fetchStaff = useCallback(async () => {
-    const { data, error } = await supabase
+    const { data, error: fetchError } = await supabase
       .from('profiles')
       .select('id, full_name, role, staff_id, email_verified, created_at');
-    if (error) throw error;
+    if (fetchError) {
+      const handled = handleApiError(fetchError, 'fetchStaff');
+      if (!handled) throw fetchError;
+    }
     return data ?? [];
   }, []);
 
   const loadReport = useCallback(
     async (report: ReportType, silent = false) => {
-      if (!silent) setLoading(true);
+      if (!silent) {
+        setLoading(true);
+      } else {
+        setRefreshing(true);
+      }
+
       try {
+        let rows: Record<string, unknown>[] = [];
         switch (report) {
           case 'patients': {
-            const rows = await fetchPatients();
-            setPatientsData(rows as Record<string, unknown>[]);
+            rows = await fetchPatients();
+            setPatientsData(rows);
             break;
           }
           case 'doctors': {
-            const rows = await fetchDoctors();
-            setDoctorsData(rows as Record<string, unknown>[]);
+            rows = await fetchDoctors();
+            setDoctorsData(rows);
             break;
           }
           case 'appointments': {
-            const rows = await fetchAppointments();
-            setAppointmentsData(rows as Record<string, unknown>[]);
+            rows = await fetchAppointments();
+            setAppointmentsData(rows);
             break;
           }
           case 'revenue': {
-            const rows = await fetchRevenue();
-            setRevenueData(rows as Record<string, unknown>[]);
+            rows = await fetchRevenue();
+            setRevenueData(rows);
             break;
           }
           case 'inventory': {
-            const rows = await fetchInventory();
-            setInventoryData(rows as Record<string, unknown>[]);
+            rows = await fetchInventory();
+            setInventoryData(rows);
             break;
           }
           case 'staff': {
-            const rows = await fetchStaff();
-            setStaffData(rows as Record<string, unknown>[]);
+            rows = await fetchStaff();
+            setStaffData(rows);
             break;
           }
         }
-      } catch (err) {
-        addToast('error', err instanceof Error ? err.message : 'Failed to load report data');
+      } catch (err: any) {
+        const handled = handleApiError(err, 'ReportsPage');
+        if (!handled) {
+          addToast('error', err instanceof Error ? err.message : 'Failed to load report data');
+        }
       } finally {
         setLoading(false);
+        setRefreshing(false);
       }
     },
     [fetchPatients, fetchDoctors, fetchAppointments, fetchRevenue, fetchInventory, fetchStaff, addToast],
@@ -270,7 +336,7 @@ export default function ReportsPage() {
   // Load on mount and whenever the active report (or date range for date-aware reports) changes
   useEffect(() => {
     loadReport(activeReport);
-  }, [activeReport, loadReport]);
+  }, [activeReport, dateFrom, dateTo, loadReport]);
 
   /* --------------------------- Derived data --------------------------- */
 
@@ -306,7 +372,7 @@ export default function ReportsPage() {
       case 'doctors': {
         const total = doctorsData.length;
         const available = doctorsData.filter(d => d.is_available).length;
-        const specializations = new Set(doctorsData.map(d => d.specialization)).size;
+        const specializations = new Set(doctorsData.map(d => safeString(d.specialization))).size;
         return [
           { label: 'Total Doctors', value: total, icon: Stethoscope, color: 'text-primary-600', bgColor: 'bg-primary-50' },
           { label: 'Available', value: available, icon: UserCheck, color: 'text-secondary-600', bgColor: 'bg-secondary-50' },
@@ -326,8 +392,8 @@ export default function ReportsPage() {
         ];
       }
       case 'revenue': {
-        const totalBilled = revenueData.reduce((sum, r) => sum + (Number(r.grand_total) || 0), 0);
-        const totalCollected = revenueData.reduce((sum, r) => sum + (Number(r.paid_amount) || 0), 0);
+        const totalBilled = revenueData.reduce((sum, r) => sum + safeNumber(r.grand_total), 0);
+        const totalCollected = revenueData.reduce((sum, r) => sum + safeNumber(r.paid_amount), 0);
         const outstanding = totalBilled - totalCollected;
         const pendingCount = revenueData.filter(r => r.payment_status === 'pending' || r.payment_status === 'partial').length;
         return [
@@ -339,9 +405,9 @@ export default function ReportsPage() {
       }
       case 'inventory': {
         const total = inventoryData.length;
-        const lowStock = inventoryData.filter(i => Number(i.quantity) > 0 && Number(i.quantity) <= Number(i.reorder_level)).length;
+        const lowStock = inventoryData.filter(i => safeNumber(i.quantity) > 0 && safeNumber(i.quantity) <= safeNumber(i.reorder_level)).length;
         const expiringSoon = inventoryData.filter(i => isExpiringSoon(i.expiry_date as string | null)).length;
-        const outOfStock = inventoryData.filter(i => Number(i.quantity) <= 0).length;
+        const outOfStock = inventoryData.filter(i => safeNumber(i.quantity) <= 0).length;
         return [
           { label: 'Total Items', value: total, icon: Boxes, color: 'text-primary-600', bgColor: 'bg-primary-50' },
           { label: 'Low Stock', value: lowStock, icon: AlertTriangle, color: 'text-warning-600', bgColor: 'bg-warning-50' },
@@ -353,7 +419,7 @@ export default function ReportsPage() {
         const total = staffData.length;
         const roleCounts: Record<string, number> = {};
         staffData.forEach(s => {
-          const role = String(s.role ?? 'unknown');
+          const role = safeString(s.role);
           roleCounts[role] = (roleCounts[role] || 0) + 1;
         });
         const cards: SummaryCard[] = [
@@ -379,8 +445,12 @@ export default function ReportsPage() {
       case 'patients': {
         const counts: Record<string, number> = { male: 0, female: 0, other: 0 };
         patientsData.forEach(p => {
-          const g = String(p.gender ?? 'other');
-          counts[g] = (counts[g] || 0) + 1;
+          const g = safeString(p.gender).toLowerCase() || 'other';
+          if (g === 'male' || g === 'female' || g === 'other') {
+            counts[g] = (counts[g] || 0) + 1;
+          } else {
+            counts.other = (counts.other || 0) + 1;
+          }
         });
         return [
           { label: 'Male', value: counts.male || 0, color: 'bg-primary-500' },
@@ -391,7 +461,7 @@ export default function ReportsPage() {
       case 'doctors': {
         const bySpec: Record<string, number> = {};
         doctorsData.forEach(d => {
-          const s = String(d.specialization ?? 'Unknown');
+          const s = safeString(d.specialization) || 'Unknown';
           bySpec[s] = (bySpec[s] || 0) + 1;
         });
         const palette = ['bg-primary-500', 'bg-secondary-500', 'bg-warning-500', 'bg-danger-500', 'bg-orange-500', 'bg-teal-500', 'bg-purple-500'];
@@ -403,7 +473,7 @@ export default function ReportsPage() {
       case 'appointments': {
         const counts: Record<string, number> = {};
         appointmentsData.forEach(a => {
-          const s = String(a.status ?? 'unknown');
+          const s = safeString(a.status) || 'unknown';
           counts[s] = (counts[s] || 0) + 1;
         });
         const palette: Record<string, string> = {
@@ -423,8 +493,8 @@ export default function ReportsPage() {
       case 'revenue': {
         const byStatus: Record<string, number> = { paid: 0, partial: 0, pending: 0, refunded: 0 };
         revenueData.forEach(r => {
-          const s = String(r.payment_status ?? 'pending');
-          byStatus[s] = (byStatus[s] || 0) + (Number(r.grand_total) || 0);
+          const s = safeString(r.payment_status) || 'pending';
+          byStatus[s] = (byStatus[s] || 0) + safeNumber(r.grand_total);
         });
         const palette: Record<string, string> = {
           paid: 'bg-secondary-500',
@@ -439,8 +509,12 @@ export default function ReportsPage() {
       case 'inventory': {
         const counts: Record<string, number> = { medication: 0, supply: 0, equipment: 0 };
         inventoryData.forEach(i => {
-          const t = String(i.type ?? 'supply');
-          counts[t] = (counts[t] || 0) + 1;
+          const t = safeString(i.type) || 'supply';
+          if (t === 'medication' || t === 'supply' || t === 'equipment') {
+            counts[t] = (counts[t] || 0) + 1;
+          } else {
+            counts.supply = (counts.supply || 0) + 1;
+          }
         });
         return [
           { label: 'Medication', value: counts.medication || 0, color: 'bg-primary-500' },
@@ -451,7 +525,7 @@ export default function ReportsPage() {
       case 'staff': {
         const counts: Record<string, number> = {};
         staffData.forEach(s => {
-          const r = String(s.role ?? 'unknown');
+          const r = safeString(s.role) || 'unknown';
           counts[r] = (counts[r] || 0) + 1;
         });
         const palette: Record<string, string> = {
@@ -489,14 +563,14 @@ export default function ReportsPage() {
         exportToCsv(
           `patients-report-${stamp}`,
           ['MRN', 'Full Name', 'Gender', 'Phone', 'Status', 'Registered On'],
-          currentRows.map(p => [
-            p.mrn,
-            p.full_name,
-            p.gender ?? '',
-            p.phone ?? '',
+          patientsData.map(p => createSafeRow([
+            safeString(p.mrn),
+            safeString(p.full_name),
+            safeString(p.gender),
+            safeString(p.phone),
             p.is_active ? 'Active' : 'Inactive',
-            p.created_at ? formatDate(p.created_at as string) : '',
-          ]),
+            p.created_at ? formatDate(safeString(p.created_at)) : '',
+          ])),
         );
         break;
       }
@@ -504,16 +578,16 @@ export default function ReportsPage() {
         exportToCsv(
           `doctors-report-${stamp}`,
           ['Full Name', 'Staff ID', 'Specialization', 'License No.', 'Consultation Fee', 'Available'],
-          currentRows.map(d => {
+          doctorsData.map(d => {
             const profile = d.profile as Record<string, unknown> | null;
-            return [
-              profile?.full_name ?? '',
-              profile?.staff_id ?? '',
-              d.specialization,
-              d.license_number,
-              d.consultation_fee,
+            return createSafeRow([
+              safeString(profile?.full_name ?? ''),
+              safeString(profile?.staff_id ?? ''),
+              safeString(d.specialization),
+              safeString(d.license_number),
+              safeNumber(d.consultation_fee),
               d.is_available ? 'Yes' : 'No',
-            ];
+            ]);
           }),
         );
         break;
@@ -522,22 +596,22 @@ export default function ReportsPage() {
         exportToCsv(
           `appointments-report-${stamp}`,
           ['Appointment ID', 'Date', 'Start', 'End', 'Status', 'Type', 'Patient Name', 'MRN', 'Doctor', 'Specialization'],
-          currentRows.map(a => {
+          appointmentsData.map(a => {
             const patient = a.patient as Record<string, unknown> | null;
             const doctor = a.doctor as Record<string, unknown> | null;
             const docProfile = doctor?.profile as Record<string, unknown> | null;
-            return [
-              a.id,
-              a.appointment_date,
-              a.start_time,
-              a.end_time,
-              a.status,
-              a.type,
-              patient?.full_name ?? '',
-              patient?.mrn ?? '',
-              docProfile?.full_name ?? '',
-              doctor?.specialization ?? '',
-            ];
+            return createSafeRow([
+              safeString(a.id),
+              safeString(a.appointment_date),
+              safeString(a.start_time),
+              safeString(a.end_time),
+              safeString(a.status),
+              safeString(a.type),
+              safeString(patient?.full_name ?? ''),
+              safeString(patient?.mrn ?? ''),
+              safeString(docProfile?.full_name ?? ''),
+              safeString(doctor?.specialization ?? ''),
+            ]);
           }),
         );
         break;
@@ -546,19 +620,19 @@ export default function ReportsPage() {
         exportToCsv(
           `revenue-report-${stamp}`,
           ['Invoice No.', 'Patient Name', 'MRN', 'Total Amount', 'Discount', 'Grand Total', 'Paid Amount', 'Payment Status', 'Created On'],
-          currentRows.map(r => {
+          revenueData.map(r => {
             const patient = r.patient as Record<string, unknown> | null;
-            return [
-              r.invoice_number,
-              patient?.full_name ?? '',
-              patient?.mrn ?? '',
-              r.total_amount,
-              r.discount,
-              r.grand_total,
-              r.paid_amount,
-              r.payment_status,
-              r.created_at ? formatDate(r.created_at as string) : '',
-            ];
+            return createSafeRow([
+              safeString(r.invoice_number),
+              safeString(patient?.full_name ?? ''),
+              safeString(patient?.mrn ?? ''),
+              safeNumber(r.total_amount),
+              safeNumber(r.discount),
+              safeNumber(r.grand_total),
+              safeNumber(r.paid_amount),
+              safeString(r.payment_status),
+              r.created_at ? formatDate(safeString(r.created_at)) : '',
+            ]);
           }),
         );
         break;
@@ -567,20 +641,20 @@ export default function ReportsPage() {
         exportToCsv(
           `inventory-report-${stamp}`,
           ['Name', 'Type', 'Category', 'SKU', 'Quantity', 'Unit', 'Reorder Level', 'Unit Price', 'Expiry Date', 'Manufacturer', 'Location', 'Active'],
-          currentRows.map(i => [
-            i.name,
-            i.type,
-            i.category ?? '',
-            i.sku ?? '',
-            i.quantity,
-            i.unit,
-            i.reorder_level,
-            i.unit_price,
-            i.expiry_date ? formatDate(i.expiry_date as string) : '',
-            i.manufacturer ?? '',
-            i.location ?? '',
+          inventoryData.map(i => createSafeRow([
+            safeString(i.name),
+            safeString(i.type),
+            safeString(i.category),
+            safeString(i.sku),
+            safeNumber(i.quantity),
+            safeString(i.unit),
+            safeNumber(i.reorder_level),
+            safeNumber(i.unit_price),
+            i.expiry_date ? formatDate(safeString(i.expiry_date)) : '',
+            safeString(i.manufacturer),
+            safeString(i.location),
             i.is_active ? 'Yes' : 'No',
-          ]),
+          ])),
         );
         break;
       }
@@ -588,13 +662,13 @@ export default function ReportsPage() {
         exportToCsv(
           `staff-report-${stamp}`,
           ['Full Name', 'Role', 'Staff ID', 'Email Verified', 'Created On'],
-          currentRows.map(s => [
-            s.full_name ?? '',
-            ROLE_LABELS[String(s.role)] ?? s.role ?? '',
-            s.staff_id ?? '',
+          staffData.map(s => createSafeRow([
+            safeString(s.full_name),
+            ROLE_LABELS[safeString(s.role)] ?? safeString(s.role),
+            safeString(s.staff_id),
             s.email_verified ? 'Yes' : 'No',
-            s.created_at ? formatDate(s.created_at as string) : '',
-          ]),
+            s.created_at ? formatDate(safeString(s.created_at)) : '',
+          ])),
         );
         break;
       }
@@ -640,9 +714,9 @@ export default function ReportsPage() {
           <Button
             variant="outline"
             size="sm"
-            icon={<RefreshCw size={16} className={loading ? 'animate-spin' : ''} />}
+            icon={<RefreshCw size={16} className={loading || refreshing ? 'animate-spin' : ''} />}
             onClick={handleRefresh}
-            disabled={loading}
+            disabled={loading || refreshing}
           >
             Refresh
           </Button>
@@ -651,7 +725,7 @@ export default function ReportsPage() {
             size="sm"
             icon={<Download size={16} />}
             onClick={handleExport}
-            disabled={loading || currentRows.length === 0}
+            disabled={loading || refreshing || currentRows.length === 0}
           >
             Export CSV
           </Button>
@@ -660,7 +734,7 @@ export default function ReportsPage() {
             size="sm"
             icon={<Printer size={16} />}
             onClick={handlePrint}
-            disabled={loading || currentRows.length === 0}
+            disabled={loading || refreshing || currentRows.length === 0}
           >
             Print
           </Button>
@@ -721,9 +795,9 @@ export default function ReportsPage() {
             <Button
               variant="primary"
               size="sm"
-              icon={<RefreshCw size={16} className={loading ? 'animate-spin' : ''} />}
+              icon={<RefreshCw size={16} className={loading || refreshing ? 'animate-spin' : ''} />}
               onClick={handleRefresh}
-              loading={loading}
+              loading={loading || refreshing}
             >
               Apply
             </Button>
@@ -765,8 +839,7 @@ export default function ReportsPage() {
           </div>
           {chartData.length === 0 ? (
             <div className="flex items-center justify-center h-48 text-sm text-slate-400">
-              No chart data available
-            </div>
+              No chart data available            </div>
           ) : (
             <div className="space-y-3">
               {chartData.map((bar, idx) => (
@@ -802,7 +875,7 @@ export default function ReportsPage() {
             </span>
           </div>
 
-          {loading ? (
+          {loading || refreshing ? (
             <div className="flex items-center justify-center py-20">
               <Loader2 size={28} className="animate-spin text-primary-500" />
             </div>
@@ -829,17 +902,17 @@ export default function ReportsPage() {
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {patientsData.map((p, idx) => (
-                        <tr key={(p.mrn as string) ?? idx} className="hover:bg-slate-50 transition-colors">
-                          <td className="px-5 py-3 text-sm font-medium text-slate-700">{p.mrn as string}</td>
-                          <td className="px-5 py-3 text-sm text-slate-700">{p.full_name as string}</td>
-                          <td className="px-5 py-3 text-sm text-slate-600 capitalize">{(p.gender as string) ?? '-'}</td>
-                          <td className="px-5 py-3 text-sm text-slate-600">{(p.phone as string) ?? '-'}</td>
+                        <tr key={safeString(p.mrn) || String(idx)} className="hover:bg-slate-50 transition-colors">
+                          <td className="px-5 py-3 text-sm font-medium text-slate-700">{safeString(p.mrn)}</td>
+                          <td className="px-5 py-3 text-sm text-slate-700">{safeString(p.full_name)}</td>
+                          <td className="px-5 py-3 text-sm text-slate-600 capitalize">{safeString(p.gender) || '-'}</td>
+                          <td className="px-5 py-3 text-sm text-slate-600">{safeString(p.phone) || '-'}</td>
                           <td className="px-5 py-3">
                             <span className={`px-2 py-1 rounded-full text-xs font-semibold ${p.is_active ? 'bg-secondary-100 text-secondary-700' : 'bg-slate-100 text-slate-600'}`}>
                               {p.is_active ? 'Active' : 'Inactive'}
                             </span>
                           </td>
-                          <td className="px-5 py-3 text-sm text-slate-600">{p.created_at ? formatDate(p.created_at as string) : '-'}</td>
+                          <td className="px-5 py-3 text-sm text-slate-600">{p.created_at ? formatDate(safeString(p.created_at)) : '-'}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -862,12 +935,12 @@ export default function ReportsPage() {
                       {doctorsData.map((d, idx) => {
                         const profile = d.profile as Record<string, unknown> | null;
                         return (
-                          <tr key={(d.id as string) ?? idx} className="hover:bg-slate-50 transition-colors">
-                            <td className="px-5 py-3 text-sm font-medium text-slate-700">{(profile?.full_name as string) ?? '-'}</td>
-                            <td className="px-5 py-3 text-sm text-slate-600">{(profile?.staff_id as string) ?? '-'}</td>
-                            <td className="px-5 py-3 text-sm text-slate-600">{d.specialization as string}</td>
-                            <td className="px-5 py-3 text-sm text-slate-600">{d.license_number as string}</td>
-                            <td className="px-5 py-3 text-sm text-slate-700 font-medium">{formatCurrency(Number(d.consultation_fee) || 0)}</td>
+                          <tr key={safeString(d.id) || String(idx)} className="hover:bg-slate-50 transition-colors">
+                            <td className="px-5 py-3 text-sm font-medium text-slate-700">{safeString(profile?.full_name ?? '') || '-'}</td>
+                            <td className="px-5 py-3 text-sm text-slate-600">{safeString(profile?.staff_id ?? '') || '-'}</td>
+                            <td className="px-5 py-3 text-sm text-slate-600">{safeString(d.specialization)}</td>
+                            <td className="px-5 py-3 text-sm text-slate-600">{safeString(d.license_number)}</td>
+                            <td className="px-5 py-3 text-sm text-slate-700 font-medium">{formatCurrency(safeNumber(d.consultation_fee))}</td>
                             <td className="px-5 py-3">
                               <span className={`px-2 py-1 rounded-full text-xs font-semibold ${d.is_available ? 'bg-secondary-100 text-secondary-700' : 'bg-slate-100 text-slate-600'}`}>
                                 {d.is_available ? 'Available' : 'Unavailable'}
@@ -897,15 +970,15 @@ export default function ReportsPage() {
                         const patient = a.patient as Record<string, unknown> | null;
                         const doctor = a.doctor as Record<string, unknown> | null;
                         const docProfile = doctor?.profile as Record<string, unknown> | null;
-                        const status = String(a.status ?? '');
+                        const status = safeString(a.status);
                         return (
-                          <tr key={(a.id as string) ?? idx} className="hover:bg-slate-50 transition-colors">
-                            <td className="px-5 py-3 text-sm text-slate-700 whitespace-nowrap">{a.appointment_date as string}</td>
-                            <td className="px-5 py-3 text-sm text-slate-600 whitespace-nowrap">{a.start_time as string} – {a.end_time as string}</td>
-                            <td className="px-5 py-3 text-sm font-medium text-slate-700">{(patient?.full_name as string) ?? '-'}</td>
-                            <td className="px-5 py-3 text-sm text-slate-600">{(docProfile?.full_name as string) ?? '-'}</td>
-                            <td className="px-5 py-3 text-sm text-slate-600">{(doctor?.specialization as string) ?? '-'}</td>
-                            <td className="px-5 py-3 text-sm text-slate-600 capitalize">{(a.type as string)?.replace(/_/g, ' ') ?? '-'}</td>
+                          <tr key={safeString(a.id) || String(idx)} className="hover:bg-slate-50 transition-colors">
+                            <td className="px-5 py-3 text-sm text-slate-700 whitespace-nowrap">{safeString(a.appointment_date)}</td>
+                            <td className="px-5 py-3 text-sm text-slate-600 whitespace-nowrap">{safeString(a.start_time)} – {safeString(a.end_time)}</td>
+                            <td className="px-5 py-3 text-sm font-medium text-slate-700">{safeString(patient?.full_name ?? '') || '-'}</td>
+                            <td className="px-5 py-3 text-sm text-slate-600">{safeString(docProfile?.full_name ?? '') || '-'}</td>
+                            <td className="px-5 py-3 text-sm text-slate-600">{safeString(doctor?.specialization ?? '') || '-'}</td>
+                            <td className="px-5 py-3 text-sm text-slate-600 capitalize">{safeString(a.type).replace(/_/g, ' ') || '-'}</td>
                             <td className="px-5 py-3">
                               <span className={`px-2 py-1 rounded-full text-xs font-semibold capitalize ${APPOINTMENT_STATUS_STYLES[status] ?? 'bg-slate-100 text-slate-600'}`}>
                                 {status.replace(/_/g, ' ')}
@@ -933,14 +1006,14 @@ export default function ReportsPage() {
                     <tbody className="divide-y divide-slate-100">
                       {revenueData.map((r, idx) => {
                         const patient = r.patient as Record<string, unknown> | null;
-                        const grand = Number(r.grand_total) || 0;
-                        const paid = Number(r.paid_amount) || 0;
+                        const grand = safeNumber(r.grand_total);
+                        const paid = safeNumber(r.paid_amount);
                         const outstanding = grand - paid;
-                        const status = String(r.payment_status ?? '');
+                        const status = safeString(r.payment_status);
                         return (
-                          <tr key={(r.id as string) ?? idx} className="hover:bg-slate-50 transition-colors">
-                            <td className="px-5 py-3 text-sm font-medium text-slate-700">{r.invoice_number as string}</td>
-                            <td className="px-5 py-3 text-sm text-slate-600">{(patient?.full_name as string) ?? '-'}</td>
+                          <tr key={safeString(r.id) || String(idx)} className="hover:bg-slate-50 transition-colors">
+                            <td className="px-5 py-3 text-sm font-medium text-slate-700">{safeString(r.invoice_number)}</td>
+                            <td className="px-5 py-3 text-sm text-slate-600">{safeString(patient?.full_name ?? '') || '-'}</td>
                             <td className="px-5 py-3 text-sm font-medium text-slate-700">{formatCurrency(grand)}</td>
                             <td className="px-5 py-3 text-sm text-secondary-600 font-medium">{formatCurrency(paid)}</td>
                             <td className="px-5 py-3 text-sm text-danger-600 font-medium">{formatCurrency(outstanding)}</td>
@@ -949,7 +1022,7 @@ export default function ReportsPage() {
                                 {status}
                               </span>
                             </td>
-                            <td className="px-5 py-3 text-sm text-slate-600 whitespace-nowrap">{r.created_at ? formatDate(r.created_at as string) : '-'}</td>
+                            <td className="px-5 py-3 text-sm text-slate-600 whitespace-nowrap">{r.created_at ? formatDate(safeString(r.created_at)) : '-'}</td>
                           </tr>
                         );
                       })}
@@ -971,15 +1044,15 @@ export default function ReportsPage() {
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {inventoryData.map((i, idx) => {
-                        const qty = Number(i.quantity) || 0;
-                        const reorder = Number(i.reorder_level) || 0;
+                        const qty = safeNumber(i.quantity);
+                        const reorder = safeNumber(i.reorder_level);
                         const outOfStock = qty <= 0;
                         const lowStock = qty > 0 && qty <= reorder;
                         const expiring = isExpiringSoon(i.expiry_date as string | null);
-                        const type = String(i.type ?? '');
+                        const type = safeString(i.type);
                         return (
-                          <tr key={(i.id as string) ?? idx} className="hover:bg-slate-50 transition-colors">
-                            <td className="px-5 py-3 text-sm font-medium text-slate-700">{i.name as string}</td>
+                          <tr key={safeString(i.id) || String(idx)} className="hover:bg-slate-50 transition-colors">
+                            <td className="px-5 py-3 text-sm font-medium text-slate-700">{safeString(i.name)}</td>
                             <td className="px-5 py-3">
                               <span className={`px-2 py-1 rounded-full text-xs font-semibold capitalize ${INVENTORY_TYPE_STYLES[type] ?? 'bg-slate-100 text-slate-600'}`}>
                                 {type}
@@ -988,11 +1061,11 @@ export default function ReportsPage() {
                             <td className={`px-5 py-3 text-sm font-medium ${outOfStock ? 'text-danger-600' : lowStock ? 'text-warning-600' : 'text-slate-700'}`}>
                               {qty}
                             </td>
-                            <td className="px-5 py-3 text-sm text-slate-600">{i.unit as string}</td>
+                            <td className="px-5 py-3 text-sm text-slate-600">{safeString(i.unit)}</td>
                             <td className="px-5 py-3 text-sm text-slate-600">{reorder}</td>
-                            <td className="px-5 py-3 text-sm text-slate-700">{formatCurrency(Number(i.unit_price) || 0)}</td>
+                            <td className="px-5 py-3 text-sm text-slate-700">{formatCurrency(safeNumber(i.unit_price))}</td>
                             <td className="px-5 py-3 text-sm text-slate-600 whitespace-nowrap">
-                              {i.expiry_date ? formatDate(i.expiry_date as string) : '-'}
+                              {i.expiry_date ? formatDate(safeString(i.expiry_date)) : '-'}
                               {expiring && <span className="ml-1 text-warning-600">⚠</span>}
                             </td>
                             <td className="px-5 py-3">
@@ -1025,16 +1098,16 @@ export default function ReportsPage() {
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {staffData.map((s, idx) => {
-                        const role = String(s.role ?? '');
+                        const role = safeString(s.role);
                         return (
-                          <tr key={(s.id as string) ?? idx} className="hover:bg-slate-50 transition-colors">
-                            <td className="px-5 py-3 text-sm font-medium text-slate-700">{(s.full_name as string) ?? '-'}</td>
+                          <tr key={safeString(s.id) || String(idx)} className="hover:bg-slate-50 transition-colors">
+                            <td className="px-5 py-3 text-sm font-medium text-slate-700">{safeString(s.full_name) || '-'}</td>
                             <td className="px-5 py-3">
                               <span className="px-2 py-1 rounded-full text-xs font-semibold bg-primary-50 text-primary-700">
                                 {ROLE_LABELS[role] ?? role}
                               </span>
                             </td>
-                            <td className="px-5 py-3 text-sm text-slate-600">{(s.staff_id as string) ?? '-'}</td>
+                            <td className="px-5 py-3 text-sm text-slate-600">{safeString(s.staff_id) || '-'}</td>
                             <td className="px-5 py-3">
                               {s.email_verified ? (
                                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-secondary-600">
@@ -1046,7 +1119,7 @@ export default function ReportsPage() {
                                 </span>
                               )}
                             </td>
-                            <td className="px-5 py-3 text-sm text-slate-600">{s.created_at ? formatDate(s.created_at as string) : '-'}</td>
+                            <td className="px-5 py-3 text-sm text-slate-600">{s.created_at ? formatDate(safeString(s.created_at)) : '-'}</td>
                           </tr>
                         );
                       })}
@@ -1062,33 +1135,27 @@ export default function ReportsPage() {
       {/* Print-specific CSS */}
       <style>{`
         @media print {
-          /* Hide everything by default */
           body * {
             visibility: hidden;
           }
-          /* Show the report area and its descendants */
           .print-only,
           .print-only *,
           .report-card,
           .report-card * {
             visibility: visible;
           }
-          /* Show print-only header */
           .print-only {
             display: block !important;
             margin-bottom: 16px;
           }
-          /* Reset layout for print */
           .report-card {
             box-shadow: none !important;
             border: 1px solid #e2e8f0 !important;
             page-break-inside: avoid;
           }
-          /* Stack chart + table full width */
           .report-card {
             width: 100% !important;
           }
-          /* Ensure tables don't overflow */
           table {
             width: 100% !important;
             font-size: 11px !important;
@@ -1096,13 +1163,14 @@ export default function ReportsPage() {
           th, td {
             padding: 6px 8px !important;
           }
-          /* Remove hover backgrounds */
           tr:hover {
             background: transparent !important;
           }
-          /* Page setup */
           @page {
             margin: 1.5cm;
+          }
+          .no-print {
+            display: none !important;
           }
         }
       `}</style>

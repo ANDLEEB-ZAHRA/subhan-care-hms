@@ -1,14 +1,18 @@
+// src/pages/dashboard/DoctorDashboard.tsx
+
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Calendar, Users, ClipboardList, CheckCircle,
   Stethoscope, FileText,
-  Microscope, AlertCircle, Loader2
+  Microscope, AlertCircle, Loader2, RefreshCw,
 } from 'lucide-react';
 import { getDoctorByProfileId, getAppointments, getPrescriptions, getPrescriptionsCount } from '../../services/hospitalService';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
+import { handleApiError } from '../../services/apiErrorHandler';
 import Card from '../../components/Card';
+import Button from '../../components/Button';
 import ToastContainer from '../../components/Toast';
 import { getErrorMessage } from '../../utils';
 import type { Appointment, Prescription } from '../../types';
@@ -20,8 +24,8 @@ function StatusBadge({ status }: { status: string }) {
       scheduled: { variant: 'bg-blue-100 text-blue-700', label: 'Scheduled' },
       confirmed: { variant: 'bg-green-100 text-green-700', label: 'Confirmed' },
       completed: { variant: 'bg-primary-100 text-primary-700', label: 'Completed' },
-      cancelled: { variant: 'bg-danger-100 text-danger-700', label: 'Cancelled' },
-      pending: { variant: 'bg-warning-100 text-warning-700', label: 'Pending' },
+      cancelled: { variant: 'bg-red-100 text-red-700', label: 'Cancelled' },
+      pending: { variant: 'bg-yellow-100 text-yellow-700', label: 'Pending' },
       in_progress: { variant: 'bg-purple-100 text-purple-700', label: 'In Progress' },
       follow_up: { variant: 'bg-blue-100 text-blue-700', label: 'Follow Up' },
     };
@@ -83,125 +87,151 @@ export default function DoctorDashboard() {
   const [pendingRx, setPendingRx] = useState<Prescription[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   const displayName = profile?.full_name ?? user?.email?.split('@')[0] ?? 'Doctor';
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
 
-  useEffect(() => {
-    if (!profile?.id) {
-      setLoading(false);
-      setError('Profile not found. Please log in again.');
-      return;
+  // Fetch data with error handling
+  const fetchData = async (showLoading = true) => {
+    if (showLoading) {
+      setLoading(true);
+    } else {
+      setRefreshing(true);
     }
+    setError(null);
 
-    async function load() {
+    try {
+      if (!profile?.id) {
+        throw new Error('Profile not found. Please log in again.');
+      }
+
+      const doc = await getDoctorByProfileId(profile!.id);
+      if (!doc) {
+        throw new Error('Doctor profile not found. Contact administrator.');
+      }
+
+      setDoctorData(doc);
+
+      const today = new Date().toISOString().split('T')[0];
+
+      // Get ALL appointments for this doctor (not just today)
+      let allAppointmentsData: Appointment[] = [];
       try {
-        setLoading(true);
-        setError(null);
-
-        const doc = await getDoctorByProfileId(profile!.id);
-        if (!doc) {
-          setLoading(false);
-          setError('Doctor profile not found. Contact administrator.');
-          return;
-        }
-
-        setDoctorData(doc);
-
-        const today = new Date().toISOString().split('T')[0];
-
-        // Get ALL appointments for this doctor (not just today)
-        let allAppointmentsData: Appointment[] = [];
-        try {
-          allAppointmentsData = await getAppointments({ doctorId: doc.id });
-          setAllAppointments(allAppointmentsData);
-        } catch (err) {
+        allAppointmentsData = await getAppointments({ doctorId: doc.id });
+        setAllAppointments(allAppointmentsData);
+      } catch (err: any) {
+        const handled = handleApiError(err, 'fetchAllAppointments');
+        if (!handled) {
           console.error('Error fetching all appointments:', err);
-          allAppointmentsData = [];
         }
+        allAppointmentsData = [];
+      }
 
-        // Get today's appointments
-        let todayAppointmentsData: Appointment[] = [];
-        try {
-          todayAppointmentsData = await getAppointments({ doctorId: doc.id, date: today });
-        } catch (err) {
+      // Get today's appointments
+      let todayAppointmentsData: Appointment[] = [];
+      try {
+        todayAppointmentsData = await getAppointments({ doctorId: doc.id, date: today });
+      } catch (err: any) {
+        const handled = handleApiError(err, 'fetchTodayAppointments');
+        if (!handled) {
           console.error('Error fetching today appointments:', err);
-          todayAppointmentsData = [];
         }
+        todayAppointmentsData = [];
+      }
 
-        // Get pending prescriptions
-        let pendingCount = 0;
-        let prescriptionsData: Prescription[] = [];
-        try {
-          prescriptionsData = await getPrescriptions({
-            doctorId: doc.id,
-            isDispensed: false
-          });
-          pendingCount = prescriptionsData?.length || 0;
-        } catch (err) {
+      // Get pending prescriptions
+      let pendingCount = 0;
+      let prescriptionsData: Prescription[] = [];
+      try {
+        prescriptionsData = await getPrescriptions({
+          doctorId: doc.id,
+          isDispensed: false
+        });
+        pendingCount = prescriptionsData?.length || 0;
+      } catch (err: any) {
+        const handled = handleApiError(err, 'fetchPrescriptions');
+        if (!handled) {
           console.error('Error fetching prescriptions:', err);
-          try {
-            const count = await getPrescriptionsCount(doc.id);
-            pendingCount = count || 0;
-          } catch {
-            pendingCount = 0;
-          }
-          prescriptionsData = [];
         }
-
-        // Calculate stats
-        const todayAppointments = todayAppointmentsData?.length || 0;
-        const completedToday = todayAppointmentsData?.filter(a => a.status === 'completed').length || 0;
-
-        // Get ALL unique patients from all appointments (not just today)
-        const uniquePatients = new Map();
-        allAppointmentsData.forEach(apt => {
-          if (apt.patient && apt.patient.id && !uniquePatients.has(apt.patient.id)) {
-            // Get last visit date for this patient
-            const lastVisit = apt.appointment_date ? formatDate(apt.appointment_date) : 'N/A';
-            uniquePatients.set(apt.patient.id, {
-              ...apt.patient,
-              lastVisit,
-              lastAppointment: apt,
-            });
+        try {
+          const count = await getPrescriptionsCount(doc.id);
+          pendingCount = count || 0;
+        } catch (err2: any) {
+          const handled2 = handleApiError(err2, 'fetchPrescriptionsCount');
+          if (!handled2) {
+            console.error('Error fetching prescriptions count:', err2);
           }
-        });
-        const totalPatients = uniquePatients.size;
+          pendingCount = 0;
+        }
+        prescriptionsData = [];
+      }
 
-        // Get recent patients (all patients, sorted by last visit)
-        const recentPatientsList = Array.from(uniquePatients.values())
-          .sort((a, b) => {
-            const dateA = a.lastAppointment?.appointment_date || '';
-            const dateB = b.lastAppointment?.appointment_date || '';
-            return dateB.localeCompare(dateA);
-          })
-          .slice(0, 5);
+      // Calculate stats
+      const todayAppointments = todayAppointmentsData?.length || 0;
+      const completedToday = todayAppointmentsData?.filter(a => a.status === 'completed').length || 0;
 
-        setRecentPatients(recentPatientsList);
+      // Get ALL unique patients from all appointments (not just today)
+      const uniquePatients = new Map();
+      allAppointmentsData.forEach(apt => {
+        if (apt.patient && apt.patient.id && !uniquePatients.has(apt.patient.id)) {
+          // Get last visit date for this patient
+          const lastVisit = apt.appointment_date ? formatDate(apt.appointment_date) : 'N/A';
+          uniquePatients.set(apt.patient.id, {
+            ...apt.patient,
+            lastVisit,
+            lastAppointment: apt,
+          });
+        }
+      });
+      const totalPatients = uniquePatients.size;
 
-        setStats({
-          todayAppointments,
-          totalPatients,
-          pendingPrescriptions: pendingCount,
-          completedToday
-        });
+      // Get recent patients (all patients, sorted by last visit)
+      const recentPatientsList = Array.from(uniquePatients.values())
+        .sort((a, b) => {
+          const dateA = a.lastAppointment?.appointment_date || '';
+          const dateB = b.lastAppointment?.appointment_date || '';
+          return dateB.localeCompare(dateA);
+        })
+        .slice(0, 5);
 
-        setAppointments(todayAppointmentsData?.slice(0, 6) || []);
-        setPendingRx(prescriptionsData?.slice(0, 5) || []);
+      setRecentPatients(recentPatientsList);
 
-      } catch (err) {
+      setStats({
+        todayAppointments,
+        totalPatients,
+        pendingPrescriptions: pendingCount,
+        completedToday
+      });
+
+      setAppointments(todayAppointmentsData?.slice(0, 6) || []);
+      setPendingRx(prescriptionsData?.slice(0, 5) || []);
+
+    } catch (err: any) {
+      const handled = handleApiError(err, 'DoctorDashboard');
+      if (!handled) {
         const errorMsg = getErrorMessage(err, 'Failed to load dashboard');
         setError(errorMsg);
         addToast('error', errorMsg);
-      } finally {
-        setLoading(false);
       }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
     }
-    load();
-  }, [profile?.id, addToast]);
+  };
 
-  if (loading) {
+  useEffect(() => {
+    fetchData();
+  }, [profile?.id]);
+
+  // Handle refresh
+  const handleRefresh = () => {
+    fetchData(false);
+  };
+
+  // Loading state
+  if (loading && !refreshing) {
     return (
       <div className="flex items-center justify-center h-[60vh]">
         <div className="flex flex-col items-center gap-3">
@@ -212,18 +242,36 @@ export default function DoctorDashboard() {
     );
   }
 
+  // Error state
   if (error) {
     return (
-      <div className="flex flex-col items-center justify-center h-[60vh] gap-4">
-        <AlertCircle size={40} className="text-danger-500" />
-        <p className="text-slate-700 font-medium">Failed to load dashboard</p>
-        <p className="text-slate-500 text-sm">{error}</p>
-        <button
-          onClick={() => window.location.reload()}
-          className="text-primary-600 hover:text-primary-700 text-sm font-medium"
-        >
-          Refresh Page
-        </button>
+      <div className="flex flex-col items-center justify-center h-[60vh] gap-6 p-8">
+        <div className="text-center max-w-md">
+          <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+            <AlertCircle size={40} className="text-red-500" />
+          </div>
+          <h3 className="text-xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+            Something Went Wrong
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            {error}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button
+              variant="primary"
+              icon={<RefreshCw size={16} />}
+              onClick={handleRefresh}
+            >
+              Try Again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => window.location.href = '/dashboard'}
+            >
+              Go to Dashboard
+            </Button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -270,13 +318,24 @@ export default function DoctorDashboard() {
             </p>
           )}
         </div>
-        <Link
-          to={doctorLinks.appointments}
-          className="flex items-center gap-2 bg-primary-600 hover:bg-primary-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
-        >
-          <Calendar size={16} />
-          View Schedule
-        </Link>
+        <div className="flex items-center gap-3">
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />}
+            onClick={handleRefresh}
+            disabled={refreshing}
+          >
+            Refresh
+          </Button>
+          <Link
+            to={doctorLinks.appointments}
+            className="flex items-center gap-2 bg-primary-600 hover:bg-primary-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
+          >
+            <Calendar size={16} />
+            View Schedule
+          </Link>
+        </div>
       </div>
 
       {/* Stats Cards */}
@@ -284,8 +343,8 @@ export default function DoctorDashboard() {
         {[
           { icon: Calendar, title: "Today's Appts", value: stats.todayAppointments, color: 'bg-primary-600' },
           { icon: Users, title: 'My Patients', value: stats.totalPatients, color: 'bg-secondary-600' },
-          { icon: ClipboardList, title: 'Pending Rx', value: stats.pendingPrescriptions, color: 'bg-warning-600' },
-          { icon: CheckCircle, title: 'Completed Today', value: stats.completedToday, color: 'bg-secondary-600' },
+          { icon: ClipboardList, title: 'Pending Rx', value: stats.pendingPrescriptions, color: 'bg-yellow-600' },
+          { icon: CheckCircle, title: 'Completed Today', value: stats.completedToday, color: 'bg-green-600' },
         ].map(({ icon: Icon, title, value, color }) => (
           <Card key={title} className="flex items-start gap-4 hover:shadow-md transition-shadow">
             <div className={`p-3 rounded-xl ${color} shrink-0`}>
@@ -438,7 +497,7 @@ export default function DoctorDashboard() {
         <Card padding="lg">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-base font-semibold text-slate-800 flex items-center gap-2">
-              <ClipboardList size={18} className="text-warning-500" />
+              <ClipboardList size={18} className="text-yellow-500" />
               Pending Prescriptions ({pendingRx.length})
             </h2>
             <Link to={doctorLinks.prescriptions} className="text-sm text-primary-600 font-medium hover:text-primary-700">
@@ -450,13 +509,13 @@ export default function DoctorDashboard() {
               <Link
                 key={rx.id}
                 to={doctorLinks.prescriptionDetail(rx.id)}
-                className="p-4 bg-warning-50 rounded-lg border border-warning-100 hover:shadow-md transition-shadow"
+                className="p-4 bg-yellow-50 rounded-lg border border-yellow-100 hover:shadow-md transition-shadow"
               >
                 <div className="flex items-center justify-between mb-2">
                   <p className="font-medium text-slate-800 truncate">
                     {rx.patient?.full_name || 'Unknown Patient'}
                   </p>
-                  <span className="text-xs text-warning-600 font-medium">Pending</span>
+                  <span className="text-xs text-yellow-600 font-medium">Pending</span>
                 </div>
                 <p className="text-xs text-slate-500 truncate">
                   {Array.isArray(rx.medications) && rx.medications.length > 0

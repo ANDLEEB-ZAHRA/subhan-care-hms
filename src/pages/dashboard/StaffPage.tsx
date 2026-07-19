@@ -1,3 +1,5 @@
+// src/pages/dashboard/StaffPage.tsx
+
 import { useState, useEffect, useMemo } from 'react';
 import {
   UserCog,
@@ -28,6 +30,7 @@ import Button from '../../components/Button';
 import { useToast } from '../../hooks/useToast';
 import ToastContainer from '../../components/Toast';
 import { ROLE_LABELS } from '../../constants';
+import { handleApiError } from '../../services/apiErrorHandler';
 import type { UserRole } from '../../types';
 
 // ---- Types -----------------------------------------------------------------
@@ -134,6 +137,7 @@ export default function StaffPage() {
   const [loading, setLoading] = useState(true);
   const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -163,23 +167,30 @@ export default function StaffPage() {
   const [deletingStaff, setDeletingStaff] = useState<StaffMember | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  // ---- Fetch staff --------------------------------------------------------
+  // ---- Fetch staff with error handling ------------------------------------
 
-  const fetchStaff = async () => {
-    try {
+  const fetchStaff = async (showLoading = true) => {
+    if (showLoading) {
       setLoading(true);
-      setError(null);
+    } else {
+      setRefreshing(true);
+    }
+    setError(null);
 
+    try {
       const { data, error: fetchError } = await supabase
         .from('profiles')
         .select('id, full_name, role, staff_id, email_verified, created_at, updated_at, email')
         .order('created_at', { ascending: false });
 
       if (fetchError) {
-        console.error('Fetch error:', fetchError);
-        setError(fetchError.message);
-        addToast('error', 'Failed to load staff: ' + fetchError.message);
+        const handled = handleApiError(fetchError, 'fetchStaff');
+        if (!handled) {
+          setError(fetchError.message);
+          addToast('error', 'Failed to load staff: ' + fetchError.message);
+        }
         setLoading(false);
+        setRefreshing(false);
         return;
       }
 
@@ -188,27 +199,45 @@ export default function StaffPage() {
       // Auto-generate staff_id for those without
       for (const member of staffList) {
         if (!member.staff_id) {
-          const newStaffId = generateStaffId(member.role);
-          const { error: updateError } = await supabase
-            .from('profiles')
-            .update({ staff_id: newStaffId })
-            .eq('id', member.id);
+          try {
+            const newStaffId = generateStaffId(member.role);
+            const { error: updateError } = await supabase
+              .from('profiles')
+              .update({ staff_id: newStaffId })
+              .eq('id', member.id);
 
-          if (!updateError) {
-            member.staff_id = newStaffId;
+            if (updateError) {
+              const handled = handleApiError(updateError, 'updateStaffId');
+              if (!handled) {
+                console.warn('Failed to update staff ID:', updateError);
+              }
+            } else {
+              member.staff_id = newStaffId;
+            }
+          } catch (err) {
+            console.warn('Failed to generate staff ID:', err);
           }
         }
       }
 
       setStaff(staffList);
       setLastRefreshed(new Date());
-    } catch (err) {
+    } catch (err: any) {
       console.error('Fetch staff error:', err);
-      setError(err instanceof Error ? err.message : 'Unknown error');
-      addToast('error', err instanceof Error ? err.message : 'Failed to load staff');
+      const handled = handleApiError(err, 'fetchStaff');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Unknown error');
+        addToast('error', err instanceof Error ? err.message : 'Failed to load staff');
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
+  };
+
+  // Handle refresh
+  const handleRefresh = () => {
+    fetchStaff(false);
   };
 
   useEffect(() => {
@@ -250,7 +279,7 @@ export default function StaffPage() {
     });
   }, [staff, searchQuery, roleFilter]);
 
-  // ---- Add staff handlers -------------------------------------------------
+  // ---- Add staff handlers with error handling -------------------------------
 
   const handleOpenAdd = () => {
     setAddName('');
@@ -292,37 +321,51 @@ export default function StaffPage() {
       const staffId = addStaffId.trim() || generateStaffId(addRole);
 
       // Check if staff ID already exists
-      const { data: existing, error: checkError } = await supabase
-        .from('profiles')
-        .select('id')
-        .eq('staff_id', staffId)
-        .maybeSingle();
+      try {
+        const { data: existing, error: checkError } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('staff_id', staffId)
+          .maybeSingle();
 
-      if (checkError) {
-        console.warn('Check existing error:', checkError);
-      }
+        if (checkError) {
+          const handled = handleApiError(checkError, 'checkStaffId');
+          if (!handled) {
+            console.warn('Check existing error:', checkError);
+          }
+        }
 
-      if (existing) {
-        addToast('error', 'Staff ID already exists. Please use a different ID.');
-        setAdding(false);
-        return;
+        if (existing) {
+          addToast('error', 'Staff ID already exists. Please use a different ID.');
+          setAdding(false);
+          return;
+        }
+      } catch (err) {
+        console.warn('Error checking staff ID:', err);
       }
 
       // Check if email already exists
-      const { data: existingEmail, error: emailCheckError } = await supabase
-        .from('profiles')
-        .select('id')
-        .eq('email', email)
-        .maybeSingle();
+      try {
+        const { data: existingEmail, error: emailCheckError } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('email', email)
+          .maybeSingle();
 
-      if (emailCheckError) {
-        console.warn('Email check error:', emailCheckError);
-      }
+        if (emailCheckError) {
+          const handled = handleApiError(emailCheckError, 'checkEmail');
+          if (!handled) {
+            console.warn('Email check error:', emailCheckError);
+          }
+        }
 
-      if (existingEmail) {
-        addToast('error', 'Email already exists. Please use a different email.');
-        setAdding(false);
-        return;
+        if (existingEmail) {
+          addToast('error', 'Email already exists. Please use a different email.');
+          setAdding(false);
+          return;
+        }
+      } catch (err) {
+        console.warn('Error checking email:', err);
       }
 
       // Create profile with generated UUID
@@ -346,8 +389,10 @@ export default function StaffPage() {
         .single();
 
       if (createError) {
-        console.error('Profile create error:', createError);
-        addToast('error', `Failed to create profile: ${createError.message}`);
+        const handled = handleApiError(createError, 'createProfile');
+        if (!handled) {
+          addToast('error', `Failed to create profile: ${createError.message}`);
+        }
         setAdding(false);
         return;
       }
@@ -384,10 +429,16 @@ export default function StaffPage() {
             .insert([doctorData]);
 
           if (doctorError) {
-            console.warn('Doctor creation failed (non-critical):', doctorError);
+            const handled = handleApiError(doctorError, 'createDoctor');
+            if (!handled) {
+              console.warn('Doctor creation failed (non-critical):', doctorError);
+            }
           }
-        } catch (doctorErr) {
-          console.warn('Doctor creation failed (non-critical):', doctorErr);
+        } catch (doctorErr: any) {
+          const handled = handleApiError(doctorErr, 'createDoctor');
+          if (!handled) {
+            console.warn('Doctor creation failed (non-critical):', doctorErr);
+          }
         }
       }
 
@@ -406,9 +457,12 @@ export default function StaffPage() {
 
       setStaff(prev => [newStaffMember, ...prev]);
       handleCloseAdd();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Add staff error:', err);
-      addToast('error', err instanceof Error ? err.message : 'Failed to add staff');
+      const handled = handleApiError(err, 'addStaff');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to add staff');
+      }
     } finally {
       setAdding(false);
     }
@@ -426,7 +480,7 @@ export default function StaffPage() {
     setViewingStaff(null);
   };
 
-  // ---- Edit handlers -----------------------------------------------------
+  // ---- Edit handlers with error handling ---------------------------------
 
   const handleOpenEdit = (member: StaffMember) => {
     setEditingStaff(member);
@@ -455,7 +509,7 @@ export default function StaffPage() {
       setSaving(true);
 
       // Update profile
-      const { error } = await supabase
+      const { error: updateError } = await supabase
         .from('profiles')
         .update({
           full_name: trimmedName,
@@ -464,8 +518,9 @@ export default function StaffPage() {
         })
         .eq('id', editingStaff.id);
 
-      if (error) {
-        throw error;
+      if (updateError) {
+        const handled = handleApiError(updateError, 'updateProfile');
+        if (!handled) throw updateError;
       }
 
       addToast('success', 'Staff member updated successfully');
@@ -479,15 +534,18 @@ export default function StaffPage() {
       );
 
       handleCloseEdit();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Update error:', err);
-      addToast('error', err instanceof Error ? err.message : 'Failed to update staff');
+      const handled = handleApiError(err, 'saveEdit');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to update staff');
+      }
     } finally {
       setSaving(false);
     }
   };
 
-  // ---- Delete handlers ---------------------------------------------------
+  // ---- Delete handlers with error handling --------------------------------
 
   const handleOpenDelete = (member: StaffMember) => {
     setDeletingStaff(member);
@@ -507,11 +565,18 @@ export default function StaffPage() {
       setDeleting(true);
 
       // Check if doctor exists
-      const { data: doctorData } = await supabase
+      const { data: doctorData, error: doctorFetchError } = await supabase
         .from('doctors')
         .select('id')
         .eq('profile_id', deletingStaff.id)
         .maybeSingle();
+
+      if (doctorFetchError) {
+        const handled = handleApiError(doctorFetchError, 'fetchDoctorForDelete');
+        if (!handled) {
+          console.warn('Doctor fetch error:', doctorFetchError);
+        }
+      }
 
       // Delete doctor if exists
       if (doctorData) {
@@ -521,7 +586,10 @@ export default function StaffPage() {
           .eq('profile_id', deletingStaff.id);
 
         if (doctorDeleteError) {
-          console.warn('Doctor delete error:', doctorDeleteError);
+          const handled = handleApiError(doctorDeleteError, 'deleteDoctor');
+          if (!handled) {
+            console.warn('Doctor delete error:', doctorDeleteError);
+          }
         }
       }
 
@@ -532,16 +600,20 @@ export default function StaffPage() {
         .eq('id', deletingStaff.id);
 
       if (deleteProfileError) {
-        throw deleteProfileError;
+        const handled = handleApiError(deleteProfileError, 'deleteProfile');
+        if (!handled) throw deleteProfileError;
       }
 
       addToast('success', 'Staff member deleted successfully');
 
       setStaff(prev => prev.filter(s => s.id !== deletingStaff.id));
       handleCloseDelete();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Delete error:', err);
-      addToast('error', err instanceof Error ? err.message : 'Failed to delete staff');
+      const handled = handleApiError(err, 'confirmDelete');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to delete staff');
+      }
     } finally {
       setDeleting(false);
     }
@@ -587,6 +659,54 @@ export default function StaffPage() {
     },
   ];
 
+  // ---- Loading state -----------------------------------------------------
+
+  if (loading && !refreshing) {
+    return (
+      <div className="flex items-center justify-center h-[60vh]">
+        <div className="flex flex-col items-center gap-3">
+          <Loader2 size={32} className="text-blue-600 animate-spin" />
+          <p className="text-slate-500 text-sm">Loading staff...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // ---- Error state -------------------------------------------------------
+
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center h-[60vh] gap-6 p-8">
+        <div className="text-center max-w-md">
+          <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+            <AlertCircle size={40} className="text-red-500" />
+          </div>
+          <h3 className="text-xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+            Something Went Wrong
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            {error}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button
+              variant="primary"
+              icon={<RefreshCw size={16} />}
+              onClick={handleRefresh}
+            >
+              Try Again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => window.location.href = '/dashboard'}
+            >
+              Go to Dashboard
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // ---- Render -------------------------------------------------------------
 
   return (
@@ -611,8 +731,9 @@ export default function StaffPage() {
           <Button
             variant="ghost"
             size="sm"
-            icon={<RefreshCw size={14} />}
-            onClick={fetchStaff}
+            icon={<RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />}
+            onClick={handleRefresh}
+            disabled={refreshing}
           >
             Refresh
           </Button>
@@ -721,21 +842,7 @@ export default function StaffPage() {
       </Card>
 
       {/* Staff Table */}
-      {loading ? (
-        <div className="flex items-center justify-center py-16">
-          <Loader2 size={32} className="text-blue-600 animate-spin" />
-          <span className="ml-3 text-slate-500">Loading staff...</span>
-        </div>
-      ) : error ? (
-        <div className="flex flex-col items-center justify-center py-16">
-          <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mb-4">
-            <AlertCircle size={32} className="text-red-600" />
-          </div>
-          <p className="text-slate-600 font-medium mb-1">Failed to load staff</p>
-          <p className="text-slate-500 text-sm">{error}</p>
-          <Button variant="primary" icon={<RefreshCw size={16} />} onClick={fetchStaff} className="mt-4">Retry</Button>
-        </div>
-      ) : filteredStaff.length === 0 ? (
+      {filteredStaff.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16">
           <UserCog size={48} className="text-slate-300 mb-4" />
           <p className="text-slate-600 font-medium mb-1">No staff members found</p>

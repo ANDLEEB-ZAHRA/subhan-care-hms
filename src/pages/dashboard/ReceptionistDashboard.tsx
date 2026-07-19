@@ -1,9 +1,13 @@
+// src/pages/dashboard/ReceptionistDashboard.tsx
+
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { Calendar, Users, UserPlus, Clock, CheckCircle, AlertCircle, ClipboardList, Loader2 } from 'lucide-react';
+import { Calendar, Users, UserPlus, Clock, CheckCircle, AlertCircle, ClipboardList, Loader2, RefreshCw } from 'lucide-react';
 import Card from '../../components/Card';
+import Button from '../../components/Button';
 import { useAuth } from '../../hooks/useAuth';
 import { getAppointments, getPatients, getDoctors } from '../../services/hospitalService';
+import { handleApiError } from '../../services/apiErrorHandler';
 import type { Appointment, Patient, Doctor } from '../../types';
 
 export default function ReceptionistDashboard() {
@@ -17,33 +21,51 @@ export default function ReceptionistDashboard() {
   const [availableDoctors, setAvailableDoctors] = useState<Doctor[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Fetch data with error handling
+  const fetchData = async (showLoading = true) => {
+    if (showLoading) {
+      setLoading(true);
+    } else {
+      setRefreshing(true);
+    }
+    setError(null);
+
+    try {
+      const today = new Date().toISOString().split('T')[0];
+
+      const [appointmentsData, patientsData, doctorsData] = await Promise.all([
+        getAppointments({ date: today }),
+        getPatients({ isActive: true, limit: 10 }),
+        getDoctors({ isAvailable: true }),
+      ]);
+
+      setTodayAppointments(appointmentsData || []);
+      setRecentPatients(patientsData.data || []);
+      setAvailableDoctors(doctorsData || []);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'ReceptionistDashboard');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to load dashboard data');
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  };
 
   useEffect(() => {
-    const fetchData = async () => {
-      try {
-        setLoading(true);
-        const today = new Date().toISOString().split('T')[0];
-
-        const [appointmentsData, patientsData, doctorsData] = await Promise.all([
-          getAppointments({ date: today }),
-          getPatients({ isActive: true, limit: 10 }),
-          getDoctors({ isAvailable: true }),
-        ]);
-
-        setTodayAppointments(appointmentsData || []);
-        setRecentPatients(patientsData.data || []);
-        setAvailableDoctors(doctorsData || []);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load dashboard data');
-      } finally {
-        setLoading(false);
-      }
-    };
-
     fetchData();
   }, []);
 
-  if (loading) {
+  // Handle refresh
+  const handleRefresh = () => {
+    fetchData(false);
+  };
+
+  // Loading state
+  if (loading && !refreshing) {
     return (
       <div className="flex items-center justify-center h-[60vh]">
         <div className="flex flex-col items-center gap-3">
@@ -54,15 +76,36 @@ export default function ReceptionistDashboard() {
     );
   }
 
+  // Error state
   if (error) {
     return (
-      <div className="flex flex-col items-center justify-center h-[60vh] gap-4">
-        <AlertCircle size={40} className="text-danger-500" />
-        <p className="text-slate-700 font-medium">Failed to load dashboard</p>
-        <p className="text-slate-500 text-sm">{error}</p>
-        <button onClick={() => window.location.reload()} className="text-primary-600 hover:text-primary-700 text-sm font-medium">
-          Refresh Page
-        </button>
+      <div className="flex flex-col items-center justify-center h-[60vh] gap-6 p-8">
+        <div className="text-center max-w-md">
+          <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+            <AlertCircle size={40} className="text-red-500" />
+          </div>
+          <h3 className="text-xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+            Something Went Wrong
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            {error}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button
+              variant="primary"
+              icon={<RefreshCw size={16} />}
+              onClick={handleRefresh}
+            >
+              Try Again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => window.location.href = '/dashboard'}
+            >
+              Go to Dashboard
+            </Button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -103,6 +146,7 @@ export default function ReceptionistDashboard() {
 
   return (
     <div className="flex flex-col gap-6">
+      {/* Header */}
       <div className="flex items-start justify-between flex-wrap gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-800">{greeting}, {displayName}!</h1>
@@ -112,6 +156,15 @@ export default function ReceptionistDashboard() {
           </p>
         </div>
         <div className="flex items-center gap-3">
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />}
+            onClick={handleRefresh}
+            disabled={refreshing}
+          >
+            Refresh
+          </Button>
           <Link
             to="/dashboard/patients"
             className="flex items-center gap-2 bg-teal-600 hover:bg-teal-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
@@ -122,6 +175,7 @@ export default function ReceptionistDashboard() {
         </div>
       </div>
 
+      {/* Stats Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
         {statsCards.map(({ label, value, icon: Icon, color, bg }) => (
           <Card key={label} className="flex flex-col gap-4">
@@ -138,7 +192,9 @@ export default function ReceptionistDashboard() {
         ))}
       </div>
 
+      {/* Content Grid */}
       <div className="grid lg:grid-cols-3 gap-6">
+        {/* Today's Appointments */}
         <div className="lg:col-span-2">
           <Card padding="none">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
@@ -180,12 +236,11 @@ export default function ReceptionistDashboard() {
                         <td className="px-5 py-3 text-sm text-slate-600">{apt.doctor?.full_name || 'Doctor'}</td>
                         <td className="px-5 py-3 text-sm text-slate-600 font-medium">{apt.start_time?.slice(0, 5)}</td>
                         <td className="px-5 py-3">
-                          <span className={`px-2 py-1 rounded-full text-xs font-semibold ${
-                            apt.status === 'completed' ? 'bg-secondary-100 text-secondary-700' :
-                            apt.status === 'in_progress' ? 'bg-primary-100 text-primary-700' :
-                            apt.status === 'confirmed' ? 'bg-teal-100 text-teal-700' :
-                            'bg-slate-100 text-slate-700'
-                          }`}>
+                          <span className={`px-2 py-1 rounded-full text-xs font-semibold ${apt.status === 'completed' ? 'bg-secondary-100 text-secondary-700' :
+                              apt.status === 'in_progress' ? 'bg-primary-100 text-primary-700' :
+                                apt.status === 'confirmed' ? 'bg-teal-100 text-teal-700' :
+                                  'bg-slate-100 text-slate-700'
+                            }`}>
                             {apt.status}
                           </span>
                         </td>
@@ -198,7 +253,9 @@ export default function ReceptionistDashboard() {
           </Card>
         </div>
 
+        {/* Right Column */}
         <div className="flex flex-col gap-5">
+          {/* Waiting Queue */}
           <Card>
             <h2 className="font-semibold text-slate-800 mb-4 flex items-center gap-2">
               <Users size={18} className="text-amber-500" />
@@ -229,6 +286,7 @@ export default function ReceptionistDashboard() {
             </Link>
           </Card>
 
+          {/* Recent Registrations */}
           <Card>
             <h2 className="font-semibold text-slate-800 mb-4">Recent Registrations</h2>
             {recentPatients.length === 0 ? (
@@ -255,6 +313,7 @@ export default function ReceptionistDashboard() {
         </div>
       </div>
 
+      {/* Quick Actions */}
       <Card>
         <h2 className="font-semibold text-slate-800 mb-4">Quick Actions</h2>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

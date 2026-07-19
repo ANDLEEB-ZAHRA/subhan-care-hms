@@ -1,3 +1,5 @@
+// src/pages/dashboard/InventoryPage.tsx
+
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Package,
@@ -18,6 +20,7 @@ import {
   Pill,
   Box,
   Eye,
+  AlertCircle,
 } from 'lucide-react';
 import Card from '../../components/Card';
 import Button from '../../components/Button';
@@ -25,6 +28,7 @@ import { useToast } from '../../hooks/useToast';
 import ToastContainer from '../../components/Toast';
 import { supabase } from '../../services/supabase';
 import { createNotification } from '../../services/hospitalService';
+import { handleApiError } from '../../services/apiErrorHandler';
 import { getErrorMessage } from '../../utils';
 
 // ---------------------------------------------------------------------------
@@ -143,6 +147,8 @@ export default function InventoryPage() {
   // Data state
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -165,29 +171,49 @@ export default function InventoryPage() {
   const [formData, setFormData] = useState<InventoryFormData>(EMPTY_FORM);
 
   // -------------------------------------------------------------------------
-  // Data fetching
+  // Data fetching with error handling
   // -------------------------------------------------------------------------
 
-  const fetchItems = useCallback(async () => {
-    try {
+  const fetchItems = useCallback(async (showLoading = true) => {
+    if (showLoading) {
       setLoading(true);
-      const { data, error } = await supabase
+    } else {
+      setRefreshing(true);
+    }
+    setError(null);
+
+    try {
+      const { data, error: fetchError } = await supabase
         .from('inventory')
         .select('*')
         .order('created_at', { ascending: false });
 
-      if (error) throw error;
+      if (fetchError) {
+        const handled = handleApiError(fetchError, 'fetchInventory');
+        if (!handled) throw fetchError;
+      }
+
       setItems((data ?? []) as InventoryItem[]);
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to load inventory');
+    } catch (err: any) {
+      const handled = handleApiError(err, 'InventoryPage');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to load inventory');
+        addToast('error', err instanceof Error ? err.message : 'Failed to load inventory');
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, [addToast]);
 
   useEffect(() => {
     fetchItems();
   }, [fetchItems]);
+
+  // Handle refresh
+  const handleRefresh = () => {
+    fetchItems(false);
+  };
 
   // -------------------------------------------------------------------------
   // Derived / memoised values
@@ -358,13 +384,16 @@ export default function InventoryPage() {
       };
 
       if (modalMode === 'create') {
-        const { data, error } = await supabase
+        const { data, error: insertError } = await supabase
           .from('inventory')
           .insert(payload)
           .select()
           .single();
 
-        if (error) throw error;
+        if (insertError) {
+          const handled = handleApiError(insertError, 'createInventory');
+          if (!handled) throw insertError;
+        }
 
         addToast('success', 'Inventory item added successfully');
 
@@ -373,57 +402,75 @@ export default function InventoryPage() {
         const expiry = getExpiryState(newItem);
 
         if (stock === 'out' || stock === 'low') {
-          await createNotification({
-            title: 'Low Inventory Alert',
-            message: `${newItem.name} is ${stock === 'out' ? 'out of stock' : 'below reorder level'} (${newItem.quantity} ${newItem.unit} remaining).`,
-            type: 'low_inventory',
-            related_id: newItem.id,
-            related_type: 'inventory',
-          }).catch(() => { });
+          try {
+            await createNotification({
+              title: 'Low Inventory Alert',
+              message: `${newItem.name} is ${stock === 'out' ? 'out of stock' : 'below reorder level'} (${newItem.quantity} ${newItem.unit} remaining).`,
+              type: 'low_inventory',
+              related_id: newItem.id,
+              related_type: 'inventory',
+            });
+          } catch (notifErr) {
+            console.error('Failed to create notification:', notifErr);
+          }
         }
         if (expiry === 'expired' || expiry === 'near') {
-          await createNotification({
-            title: expiry === 'expired' ? 'Expired Stock' : 'Expiring Soon',
-            message: `${newItem.name} ${expiry === 'expired' ? 'has expired' : `expires on ${formatDate(newItem.expiry_date)}`}.`,
-            type: 'low_inventory',
-            related_id: newItem.id,
-            related_type: 'inventory',
-          }).catch(() => { });
+          try {
+            await createNotification({
+              title: expiry === 'expired' ? 'Expired Stock' : 'Expiring Soon',
+              message: `${newItem.name} ${expiry === 'expired' ? 'has expired' : `expires on ${formatDate(newItem.expiry_date)}`}.`,
+              type: 'low_inventory',
+              related_id: newItem.id,
+              related_type: 'inventory',
+            });
+          } catch (notifErr) {
+            console.error('Failed to create notification:', notifErr);
+          }
         }
       } else if (modalMode === 'edit' && selectedItem) {
-        const { error } = await supabase
+        const { error: updateError } = await supabase
           .from('inventory')
           .update(payload)
           .eq('id', selectedItem.id);
 
-        if (error) throw error;
+        if (updateError) {
+          const handled = handleApiError(updateError, 'updateInventory');
+          if (!handled) throw updateError;
+        }
 
         addToast('success', 'Inventory item updated successfully');
 
         const updated: InventoryItem = { ...selectedItem, ...payload };
         const stock = getStockState(updated);
         if (stock === 'out' || stock === 'low') {
-          await createNotification({
-            title: 'Low Inventory Alert',
-            message: `${updated.name} is ${stock === 'out' ? 'out of stock' : 'below reorder level'} (${updated.quantity} ${updated.unit} remaining).`,
-            type: 'low_inventory',
-            related_id: updated.id,
-            related_type: 'inventory',
-          }).catch(() => { });
+          try {
+            await createNotification({
+              title: 'Low Inventory Alert',
+              message: `${updated.name} is ${stock === 'out' ? 'out of stock' : 'below reorder level'} (${updated.quantity} ${updated.unit} remaining).`,
+              type: 'low_inventory',
+              related_id: updated.id,
+              related_type: 'inventory',
+            });
+          } catch (notifErr) {
+            console.error('Failed to create notification:', notifErr);
+          }
         }
       }
 
       handleCloseModal();
-      fetchItems();
-    } catch (err) {
-      addToast('error', getErrorMessage(err, 'Failed to save inventory item'));
+      fetchItems(false);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'handleSubmit');
+      if (!handled) {
+        addToast('error', getErrorMessage(err, 'Failed to save inventory item'));
+      }
     } finally {
       setFormLoading(false);
     }
   };
 
   // -------------------------------------------------------------------------
-  // Delete handler
+  // Delete handler with error handling
   // -------------------------------------------------------------------------
 
   const handleDeleteClick = (item: InventoryItem) => {
@@ -436,19 +483,25 @@ export default function InventoryPage() {
 
     try {
       setDeleteLoading(true);
-      const { error } = await supabase
+      const { error: deleteError } = await supabase
         .from('inventory')
         .delete()
         .eq('id', itemToDelete.id);
 
-      if (error) throw error;
+      if (deleteError) {
+        const handled = handleApiError(deleteError, 'deleteInventory');
+        if (!handled) throw deleteError;
+      }
 
       addToast('success', `${itemToDelete.name} deleted successfully`);
       setShowDeleteConfirm(false);
       setItemToDelete(null);
-      fetchItems();
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to delete item');
+      fetchItems(false);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'handleConfirmDelete');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to delete item');
+      }
     } finally {
       setDeleteLoading(false);
     }
@@ -550,6 +603,52 @@ export default function InventoryPage() {
     );
   };
 
+  // Loading state
+  if (loading && !refreshing) {
+    return (
+      <div className="flex items-center justify-center h-[60vh]">
+        <div className="flex flex-col items-center gap-3">
+          <Loader2 size={32} className="text-primary-600 animate-spin" />
+          <p className="text-slate-500 text-sm">Loading inventory...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Error state
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center h-[60vh] gap-6 p-8">
+        <div className="text-center max-w-md">
+          <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+            <AlertCircle size={40} className="text-red-500" />
+          </div>
+          <h3 className="text-xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+            Something Went Wrong
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            {error}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button
+              variant="primary"
+              icon={<RefreshCw size={16} />}
+              onClick={handleRefresh}
+            >
+              Try Again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => window.location.href = '/dashboard'}
+            >
+              Go to Dashboard
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // -------------------------------------------------------------------------
   // Render
   // -------------------------------------------------------------------------
@@ -569,9 +668,20 @@ export default function InventoryPage() {
             Manage medicines, supplies, and stock levels
           </p>
         </div>
-        <Button icon={<Plus size={16} />} onClick={handleOpenCreate}>
-          Add Item
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />}
+            onClick={handleRefresh}
+            disabled={refreshing}
+          >
+            Refresh
+          </Button>
+          <Button icon={<Plus size={16} />} onClick={handleOpenCreate}>
+            Add Item
+          </Button>
+        </div>
       </div>
 
       {/* Summary Cards - All Different Colors - NO REPEATED COLORS */}
@@ -632,8 +742,8 @@ export default function InventoryPage() {
       {/* Alerts banner */}
       {(summary.expired > 0 || summary.outOfStock > 0) && (
         <div className={`flex items-center gap-3 p-4 rounded-lg border ${summary.expired > 0
-            ? 'bg-red-50 border-red-200'
-            : 'bg-amber-50 border-amber-200'
+          ? 'bg-red-50 border-red-200'
+          : 'bg-amber-50 border-amber-200'
           }`}>
           <AlertTriangle
             size={20}
@@ -685,24 +795,11 @@ export default function InventoryPage() {
             <option value="out_of_stock">Out of Stock</option>
           </select>
         </div>
-
-        <Button
-          variant="ghost"
-          size="sm"
-          icon={<RefreshCw size={14} />}
-          onClick={fetchItems}
-        >
-          Refresh
-        </Button>
       </Card>
 
       {/* Inventory Table */}
       <Card padding="none">
-        {loading ? (
-          <div className="flex items-center justify-center py-16">
-            <Loader2 size={32} className="text-primary-600 animate-spin" />
-          </div>
-        ) : filteredItems.length === 0 ? (
+        {filteredItems.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16">
             <Package size={48} className="text-slate-300 mb-4" />
             <p className="text-slate-600 font-medium mb-1">No inventory items found</p>
@@ -745,8 +842,8 @@ export default function InventoryPage() {
                       <td className="px-5 py-4">
                         <div className="flex items-center gap-3">
                           <div className={`w-9 h-9 rounded-lg flex items-center justify-center ${item.type === 'medication'
-                              ? 'bg-blue-100 text-blue-700'
-                              : 'bg-emerald-100 text-emerald-700'
+                            ? 'bg-blue-100 text-blue-700'
+                            : 'bg-emerald-100 text-emerald-700'
                             }`}>
                             {item.type === 'medication'
                               ? <Pill size={16} />
@@ -764,8 +861,8 @@ export default function InventoryPage() {
                       {/* Type */}
                       <td className="px-5 py-4">
                         <span className={`px-2 py-1 rounded-full text-xs font-medium capitalize ${item.type === 'medication'
-                            ? 'bg-blue-50 text-blue-700'
-                            : 'bg-emerald-50 text-emerald-700'
+                          ? 'bg-blue-50 text-blue-700'
+                          : 'bg-emerald-50 text-emerald-700'
                           }`}>
                           {item.type}
                         </span>
@@ -882,8 +979,8 @@ export default function InventoryPage() {
                   <div className="p-4 bg-gradient-to-br from-purple-50 to-purple-100/50 rounded-lg border border-purple-200/50">
                     <p className="text-xs text-purple-600 uppercase mb-1">Type</p>
                     <span className={`px-2 py-1 rounded-full text-xs font-medium capitalize ${selectedItem.type === 'medication'
-                        ? 'bg-blue-50 text-blue-700'
-                        : 'bg-emerald-50 text-emerald-700'
+                      ? 'bg-blue-50 text-blue-700'
+                      : 'bg-emerald-50 text-emerald-700'
                       }`}>
                       {selectedItem.type}
                     </span>

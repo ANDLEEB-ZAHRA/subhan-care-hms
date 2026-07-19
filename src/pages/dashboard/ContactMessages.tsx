@@ -1,5 +1,7 @@
+// src/pages/dashboard/ContactMessages.tsx
+
 import { useState, useEffect } from 'react';
-import { Mail, Search, Trash2, CheckCircle, Clock, XCircle, RefreshCw, MessageSquare } from 'lucide-react';
+import { Mail, Search, Trash2, CheckCircle, Clock, XCircle, RefreshCw, MessageSquare, AlertCircle } from 'lucide-react';
 import Card from '../../components/Card';
 import Button from '../../components/Button';
 import Spinner from '../../components/Spinner';
@@ -8,6 +10,7 @@ import {
   updateContactMessage,
   deleteContactMessage
 } from '../../services/authService';
+import { handleApiError } from '../../services/apiErrorHandler';
 import { useToast } from '../../hooks/useToast';
 import ToastContainer from '../../components/Toast';
 
@@ -25,6 +28,8 @@ export default function ContactMessages() {
   const { toasts, addToast, removeToast } = useToast();
   const [messages, setMessages] = useState<ContactMessage[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'resolved' | 'pending'>('all');
   const [selectedMessage, setSelectedMessage] = useState<ContactMessage | null>(null);
@@ -33,8 +38,15 @@ export default function ContactMessages() {
     loadMessages();
   }, []);
 
-  const loadMessages = async () => {
-    setLoading(true);
+  // Load messages with error handling
+  const loadMessages = async (showLoading = true) => {
+    if (showLoading) {
+      setLoading(true);
+    } else {
+      setRefreshing(true);
+    }
+    setError(null);
+
     try {
       console.log('Loading messages from public_contact_messages...');
       const data = await getContactMessages();
@@ -49,12 +61,23 @@ export default function ContactMessages() {
       }
     } catch (err: any) {
       console.error('Error loading messages:', err);
-      addToast('error', `Failed to load messages: ${err.message || 'Unknown error'}`);
+      const handled = handleApiError(err, 'ContactMessages');
+      if (!handled) {
+        setError(err.message || 'Failed to load messages');
+        addToast('error', `Failed to load messages: ${err.message || 'Unknown error'}`);
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
+  // Handle refresh
+  const handleRefresh = () => {
+    loadMessages(false);
+  };
+
+  // Mark message as resolved/unresolved with error handling
   const handleMarkResolved = async (id: string, isResolved: boolean) => {
     try {
       await updateContactMessage(id, isResolved);
@@ -67,10 +90,14 @@ export default function ContactMessages() {
       addToast('success', isResolved ? 'Message marked as resolved' : 'Message marked as pending');
     } catch (err: any) {
       console.error('Error updating message:', err);
-      addToast('error', `Failed to update message: ${err.message || 'Unknown error'}`);
+      const handled = handleApiError(err, 'handleMarkResolved');
+      if (!handled) {
+        addToast('error', `Failed to update message: ${err.message || 'Unknown error'}`);
+      }
     }
   };
 
+  // Delete message with error handling
   const handleDelete = async (id: string) => {
     if (!confirm('Are you sure you want to delete this message?')) return;
 
@@ -83,7 +110,10 @@ export default function ContactMessages() {
       addToast('success', 'Message deleted successfully');
     } catch (err: any) {
       console.error('Error deleting message:', err);
-      addToast('error', `Failed to delete message: ${err.message || 'Unknown error'}`);
+      const handled = handleApiError(err, 'handleDelete');
+      if (!handled) {
+        addToast('error', `Failed to delete message: ${err.message || 'Unknown error'}`);
+      }
     }
   };
 
@@ -126,6 +156,52 @@ export default function ContactMessages() {
     }
   };
 
+  // Loading state
+  if (loading && !refreshing) {
+    return (
+      <div className="flex items-center justify-center h-[60vh]">
+        <div className="flex flex-col items-center gap-3">
+          <Spinner size="lg" />
+          <p className="text-slate-500 text-sm">Loading messages...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Error state
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center h-[60vh] gap-6 p-8">
+        <div className="text-center max-w-md">
+          <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+            <AlertCircle size={40} className="text-red-500" />
+          </div>
+          <h3 className="text-xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+            Something Went Wrong
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            {error}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button
+              variant="primary"
+              icon={<RefreshCw size={16} />}
+              onClick={handleRefresh}
+            >
+              Try Again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => window.location.href = '/dashboard'}
+            >
+              Go to Dashboard
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <>
       <ToastContainer toasts={toasts} onRemove={removeToast} />
@@ -138,14 +214,15 @@ export default function ContactMessages() {
               Manage messages from the contact form
             </p>
           </div>
-          <button
-            onClick={loadMessages}
-            disabled={loading}
-            className="flex items-center gap-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium px-4 py-2 rounded-lg transition-colors disabled:opacity-50"
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />}
+            onClick={handleRefresh}
+            disabled={refreshing || loading}
           >
-            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
             Refresh
-          </button>
+          </Button>
         </div>
 
         {/* Stats */}
@@ -202,8 +279,8 @@ export default function ContactMessages() {
                   key={key}
                   onClick={() => setFilter(key as typeof filter)}
                   className={`px-4 py-2 text-sm font-medium rounded-lg transition-colors ${filter === key
-                      ? 'bg-primary-600 text-white'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    ? 'bg-primary-600 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                     }`}
                 >
                   {label}
@@ -214,11 +291,7 @@ export default function ContactMessages() {
         </Card>
 
         {/* Messages List */}
-        {loading ? (
-          <div className="flex justify-center py-12">
-            <Spinner />
-          </div>
-        ) : filteredMessages.length === 0 ? (
+        {filteredMessages.length === 0 ? (
           <Card className="text-center py-12">
             <MessageSquare size={48} className="mx-auto text-slate-300 mb-4" />
             <p className="text-slate-500 text-lg font-medium">
@@ -231,7 +304,7 @@ export default function ContactMessages() {
             </p>
             {messages.length === 0 && (
               <button
-                onClick={loadMessages}
+                onClick={handleRefresh}
                 className="mt-4 text-primary-600 hover:text-primary-700 font-medium inline-flex items-center gap-2"
               >
                 <RefreshCw size={16} />
@@ -292,8 +365,8 @@ export default function ContactMessages() {
                   <div className="flex items-center justify-between mb-4">
                     <h3 className="font-semibold text-slate-800">Message Details</h3>
                     <span className={`px-2 py-1 text-xs font-medium rounded-full ${selectedMessage.is_resolved
-                        ? 'bg-secondary-100 text-secondary-700'
-                        : 'bg-amber-100 text-amber-700'
+                      ? 'bg-secondary-100 text-secondary-700'
+                      : 'bg-amber-100 text-amber-700'
                       }`}>
                       {selectedMessage.is_resolved ? 'Resolved' : 'Pending'}
                     </span>

@@ -1,3 +1,5 @@
+// src/pages/dashboard/BillingPage.tsx
+
 import { useState, useEffect, useRef } from 'react';
 import {
   Receipt,
@@ -36,6 +38,7 @@ import {
   getPatients,
   getInvoice,
 } from '../../services/hospitalService';
+import { handleApiError } from '../../services/apiErrorHandler';
 import { supabase } from '../../services/supabase';
 import type { Invoice, Patient, PaymentMethod, PaymentStatus, InvoiceFormData } from '../../types';
 
@@ -92,6 +95,8 @@ export default function BillingPage() {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [patients, setPatients] = useState<Patient[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<PaymentStatus | 'all'>('all');
   const [currentPage, setCurrentPage] = useState(1);
@@ -137,15 +142,21 @@ export default function BillingPage() {
     isFullPayment: false,
   });
 
-  // Fetch invoices
-  const fetchInvoices = async () => {
-    try {
+  // Fetch invoices with error handling
+  const fetchInvoices = async (showLoading = true) => {
+    if (showLoading) {
       setLoading(true);
+    } else {
+      setRefreshing(true);
+    }
+    setError(null);
+
+    try {
       const data = await getInvoices({
         status: statusFilter === 'all' ? undefined : statusFilter,
       });
 
-      let filtered = data;
+      let filtered = data || [];
       if (searchQuery) {
         const query = searchQuery.toLowerCase();
         filtered = data.filter(inv =>
@@ -157,20 +168,28 @@ export default function BillingPage() {
 
       setInvoices(filtered);
       setTotalCount(filtered.length);
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to load invoices');
+    } catch (err: any) {
+      const handled = handleApiError(err, 'BillingPage');
+      if (!handled) {
+        setError(err instanceof Error ? err.message : 'Failed to load invoices');
+        addToast('error', 'Failed to load invoices');
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
-  // Fetch patients
+  // Fetch patients with error handling
   const fetchPatients = async () => {
     try {
       const { data } = await getPatients({ isActive: true });
-      setPatients(data);
-    } catch (err) {
-      console.error('Failed to load patients:', err);
+      setPatients(data || []);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'fetchPatients');
+      if (!handled) {
+        console.error('Failed to load patients:', err);
+      }
     }
   };
 
@@ -212,8 +231,11 @@ export default function BillingPage() {
       } else {
         setSelectedInvoice(invoice);
       }
-    } catch {
-      setSelectedInvoice(invoice);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'handleOpenView');
+      if (!handled) {
+        setSelectedInvoice(invoice);
+      }
     }
     setModalMode('view');
     setShowModal(true);
@@ -310,7 +332,7 @@ export default function BillingPage() {
     return Object.keys(errors).length === 0;
   };
 
-  // Form submit
+  // Form submit with error handling
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!validateForm()) return;
@@ -337,9 +359,12 @@ export default function BillingPage() {
         handleOpenReceipt(newInvoice, totalAmount, formData.payment_method, '');
       }
 
-      fetchInvoices();
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to create invoice');
+      fetchInvoices(false);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'handleSubmit');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to create invoice');
+      }
     } finally {
       setFormLoading(false);
       // Don't close modal immediately, let receipt open
@@ -349,7 +374,7 @@ export default function BillingPage() {
     }
   };
 
-  // Edit submit
+  // Edit submit with error handling
   const handleEditSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!validateForm() || !selectedInvoice) return;
@@ -368,24 +393,30 @@ export default function BillingPage() {
         updated_at: new Date().toISOString(),
       };
 
-      const { error } = await supabase
+      const { error: updateError } = await supabase
         .from('invoices')
         .update(updateData)
         .eq('id', selectedInvoice.id);
 
-      if (error) throw error;
+      if (updateError) {
+        const handled = handleApiError(updateError, 'handleEditSubmit');
+        if (!handled) throw updateError;
+      }
 
       addToast('success', 'Invoice updated successfully');
       handleCloseModal();
-      fetchInvoices();
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to update invoice');
+      fetchInvoices(false);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'handleEditSubmit');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to update invoice');
+      }
     } finally {
       setFormLoading(false);
     }
   };
 
-  // Payment submit
+  // Payment submit with error handling
   const handlePaymentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -423,34 +454,48 @@ export default function BillingPage() {
         paymentForm.payment_reference || ''
       );
 
-      fetchInvoices();
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to record payment');
+      fetchInvoices(false);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'handlePaymentSubmit');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to record payment');
+      }
     } finally {
       setFormLoading(false);
       // Don't close modal, receipt will open
     }
   };
 
-  // Delete handler
+  // Delete handler with error handling
   const handleDelete = async (invoiceId: string) => {
     try {
       setFormLoading(true);
-      const { error } = await supabase
+      const { error: deleteError } = await supabase
         .from('invoices')
         .delete()
         .eq('id', invoiceId);
 
-      if (error) throw error;
+      if (deleteError) {
+        const handled = handleApiError(deleteError, 'handleDelete');
+        if (!handled) throw deleteError;
+      }
 
       addToast('success', 'Invoice deleted successfully');
       setDeleteConfirm(null);
-      fetchInvoices();
-    } catch (err) {
-      addToast('error', err instanceof Error ? err.message : 'Failed to delete invoice');
+      fetchInvoices(false);
+    } catch (err: any) {
+      const handled = handleApiError(err, 'handleDelete');
+      if (!handled) {
+        addToast('error', err instanceof Error ? err.message : 'Failed to delete invoice');
+      }
     } finally {
       setFormLoading(false);
     }
+  };
+
+  // Refresh handler
+  const handleRefresh = () => {
+    fetchInvoices(false);
   };
 
   // Print receipt
@@ -648,6 +693,52 @@ export default function BillingPage() {
     );
   };
 
+  // Loading state
+  if (loading && !refreshing) {
+    return (
+      <div className="flex items-center justify-center h-[60vh]">
+        <div className="flex flex-col items-center gap-3">
+          <Loader2 size={32} className="text-primary-600 animate-spin" />
+          <p className="text-slate-500 text-sm">Loading invoices...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Error state
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center h-[60vh] gap-6 p-8">
+        <div className="text-center max-w-md">
+          <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+            <AlertCircle size={40} className="text-red-500" />
+          </div>
+          <h3 className="text-xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+            Something Went Wrong
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            {error}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button
+              variant="primary"
+              icon={<RefreshCw size={16} />}
+              onClick={handleRefresh}
+            >
+              Try Again
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => window.location.href = '/dashboard'}
+            >
+              Go to Dashboard
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-6">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
@@ -663,9 +754,20 @@ export default function BillingPage() {
             Generate and manage patient invoices
           </p>
         </div>
-        <Button icon={<Plus size={16} />} onClick={handleOpenCreate}>
-          Generate Invoice
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />}
+            onClick={handleRefresh}
+            disabled={refreshing}
+          >
+            Refresh
+          </Button>
+          <Button icon={<Plus size={16} />} onClick={handleOpenCreate}>
+            Generate Invoice
+          </Button>
+        </div>
       </div>
 
       {/* Summary Cards */}
@@ -756,19 +858,11 @@ export default function BillingPage() {
             <option value="refunded">Refunded</option>
           </select>
         </div>
-
-        <Button variant="ghost" size="sm" icon={<RefreshCw size={14} />} onClick={fetchInvoices}>
-          Refresh
-        </Button>
       </Card>
 
       {/* Invoices Table */}
       <Card padding="none">
-        {loading ? (
-          <div className="flex items-center justify-center py-16">
-            <Loader2 size={32} className="text-primary-600 animate-spin" />
-          </div>
-        ) : invoices.length === 0 ? (
+        {invoices.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16">
             <Receipt size={48} className="text-slate-300 mb-4" />
             <p className="text-slate-600 font-medium mb-1">No invoices found</p>
